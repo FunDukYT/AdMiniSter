@@ -1,0 +1,61 @@
+name: AdMiniSter
+main: ru.funduk.administer.AdMiniSter
+version: ${project.version}
+api-version: '1.20'
+author: FunDukYT
+description: "Админ-инструменты: абсолютный vanish, feed (с бесконечным голодом), heal и GUI зачарования любых предметов"
+website: https://github.com/FunDukYT/AdMiniSter
+
+commands:
+  vanish:
+    description: "Абсолютное скрытие игрока (таб, режим наблюдателя, сообщения входа/выхода)"
+    usage: "/vanish [<ник>]"
+    permission: administer.vanish
+    permission-message: ""
+  feed:
+    description: "Установка уровня голода (0-20 или infinite)"
+    usage: "/feed [<ник>] [<количество/infinite>]"
+    permission: administer.feed
+    permission-message: ""
+  heal:
+    description: "Установка уровня здоровья"
+    usage: "/heal [<ник>] [<количество>]"
+    permission: administer.heal
+    permission-message: ""
+  enchant:
+    description: "GUI зачарования предметов (любые зачарования, до 255 уровня)"
+    usage: "/enchant [<ник>] | /enchant <ник> <зачарование> <уровень|0> | /enchant <ник> clear|name|lore ..."
+    aliases: [ae]
+    permission: administer.enchant
+    permission-message: ""
+  administer:
+    description: "Управление плагином (перезагрузка, статус)"
+    usage: "/administer [reload]"
+    permission: administer.reload
+    permission-message: ""
+
+permissions:
+  administer.*:
+    description: "Полный доступ к AdMiniSter"
+    default: op
+    children:
+      administer.vanish: true
+      administer.feed: true
+      administer.heal: true
+      administer.enchant: true
+      administer.reload: true
+  administer.vanish:
+    description: "Использование /vanish"
+    default: op
+  administer.feed:
+    description: "Использование /feed"
+    default: op
+  administer.heal:
+    description: "Использование /heal"
+    default: op
+  administer.enchant:
+    description: "Использование /enchant и GUI зачарования"
+    default: op
+  administer.reload:
+    description: "Использование /administer"
+    default: op
