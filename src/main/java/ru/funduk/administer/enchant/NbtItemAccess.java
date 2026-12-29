@@ -66,6 +66,9 @@ public final class NbtItemAccess {
     private Method listAdd;
     private Method listRemove;
     private Method listGetCompound;
+    private Field listEntriesField;
+    private Field listTypeField;
+    private Method tagGetId;
 
     public NbtItemAccess() {
         boolean ok = false;
@@ -319,6 +322,28 @@ public final class NbtItemAccess {
                 && m.getParameterTypes()[0] == int.class
                 && compoundClass.isAssignableFrom(m.getReturnType()));
         listGetCompound.setAccessible(true);
+
+        // Самый надёжный способ добавить элемент в ListTag — напрямую в его внутренний
+        // java.util.List, минуя неоднозначные NMS-методы add(int, Tag) / set(int, Tag).
+        for (Field field : allFields(listClass)) {
+            if (!Modifier.isStatic(field.getModifiers()) && List.class.isAssignableFrom(field.getType())) {
+                listEntriesField = field;
+                listEntriesField.setAccessible(true);
+                break;
+            }
+        }
+        for (Field field : allFields(listClass)) {
+            if (!Modifier.isStatic(field.getModifiers()) && field.getType() == byte.class) {
+                listTypeField = field;
+                listTypeField.setAccessible(true);
+                break;
+            }
+        }
+        tagGetId = findOptionalMethod(baseTagClass, m -> m.getParameterCount() == 0
+                && m.getReturnType() == byte.class);
+        if (tagGetId != null) {
+            tagGetId.setAccessible(true);
+        }
     }
 
     /** Базовый тег: супертип CompoundTag из NBT-пакета (Tag / ITag / NBTBase). */
@@ -512,7 +537,22 @@ public final class NbtItemAccess {
         return result == null ? 0 : (Integer) result;
     }
 
+    @SuppressWarnings("unchecked")
     public void listAdd(Object list, Object entry) {
+        if (listEntriesField != null) {
+            try {
+                ((List<Object>) listEntriesField.get(list)).add(entry);
+                if (listTypeField != null && tagGetId != null) {
+                    Object id = tagGetId.invoke(entry);
+                    if (id instanceof Number) {
+                        listTypeField.setByte(list, ((Number) id).byteValue());
+                    }
+                }
+                return;
+            } catch (IllegalAccessException | InvocationTargetException ex) {
+                // Переходим к резервному методу add
+            }
+        }
         if (listAdd.getParameterCount() == 2) {
             invoke(listAdd, list, listSize(list), entry);
         } else {
@@ -604,6 +644,8 @@ public final class NbtItemAccess {
                 + ", put=" + (compoundPutTag == null ? "null" : compoundPutTag.getName())
                 + ", putString=" + (compoundPutString == null ? "null" : compoundPutString.getName())
                 + ", getList=" + (compoundGetListByType == null ? "null" : compoundGetListByType.getName())
-                + ", mirror=" + (asCraftMirror == null ? "null" : asCraftMirror.getName());
+                + ", mirror=" + (asCraftMirror == null ? "null" : asCraftMirror.getName())
+                + ", listEntries=" + (listEntriesField == null ? "null" : listEntriesField.getName())
+                + ", tagGetId=" + (tagGetId == null ? "null" : tagGetId.getName());
     }
 }

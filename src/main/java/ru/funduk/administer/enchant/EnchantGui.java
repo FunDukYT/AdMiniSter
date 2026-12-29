@@ -83,13 +83,18 @@ public final class EnchantGui {
             return;
         }
         int slot = event.getRawSlot();
-        switch (session.screen) {
-            case MAIN -> handleMain(session, slot);
-            case PICKER -> handlePicker(session, slot, event.getClick());
-            case CURRENT -> handleCurrent(session, slot, event.getClick());
-            case LEVEL -> handleLevel(session, slot);
-            case KEYPAD -> handleKeypad(session, slot);
-            case TEXT -> handleText(session, slot);
+        try {
+            switch (session.screen) {
+                case MAIN -> handleMain(session, slot);
+                case PICKER -> handlePicker(session, slot, event.getClick());
+                case CURRENT -> handleCurrent(session, slot, event.getClick());
+                case LEVEL -> handleLevel(session, slot);
+                case KEYPAD -> handleKeypad(session, slot);
+                case TEXT -> handleText(session, slot);
+            }
+        } catch (Throwable ex) {
+            ConsoleReporter.error(plugin, "[GUI] Ошибка обработки клика игрока " + viewer.getName()
+                    + ": " + ex.getClass().getSimpleName() + ": " + ex.getMessage());
         }
     }
 
