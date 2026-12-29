@@ -3,6 +3,7 @@ package ru.funduk.administer;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.entity.Player;
+import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.plugin.Plugin;
 
 import java.util.UUID;
@@ -61,6 +62,7 @@ public final class VanishManager {
         state.getVanished().add(uuid);
 
         applyToOnline(target);
+        setVanishedMetadata(target, true);
 
         target.setGameMode(GameMode.SPECTATOR);
         target.setInvulnerable(true);
@@ -83,6 +85,7 @@ public final class VanishManager {
 
         target.setGameMode(previousMode);
         target.setInvulnerable(previousInvulnerable);
+        setVanishedMetadata(target, false);
 
         for (Player observer : Bukkit.getOnlinePlayers()) {
             if (observer.getUniqueId().equals(uuid)) {
@@ -124,6 +127,7 @@ public final class VanishManager {
             }
             state.getPreviousInvulnerable().putIfAbsent(uuid, player.isInvulnerable());
             applyToOnline(player);
+            setVanishedMetadata(player, true);
             player.setGameMode(GameMode.SPECTATOR);
             player.setInvulnerable(true);
         } else {
@@ -145,6 +149,19 @@ public final class VanishManager {
             }
             observer.hidePlayer(plugin, target);
             tabHider.removeFromTab(observer, uuid);
+        }
+    }
+
+    /**
+     * Стандартный флаг "vanished" в метаданных игрока.
+     * Это позволяет TAB, Essentials, CMI и другим плагинам корректно определять
+     * скрытого игрока (TAB исключает его из %online% и Layout, не показывая полупрозрачным курсивом).
+     */
+    private void setVanishedMetadata(Player player, boolean vanished) {
+        if (vanished) {
+            player.setMetadata("vanished", new FixedMetadataValue(plugin, true));
+        } else {
+            player.removeMetadata("vanished", plugin);
         }
     }
 

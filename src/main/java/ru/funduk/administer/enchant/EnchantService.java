@@ -22,14 +22,16 @@ import java.util.regex.Pattern;
 
 /**
  * Операции с зачарованиями и отображением предметов.
- * Основной путь — прямая запись в NBT (любые ключи, любые уровни 1..255, конфликты разрешены).
- * Резервный путь — стандартный Bukkit ItemMeta, если доступ к NMS недоступен.
+ * Основной путь — прямая запись в NBT (любые ключи, любые уровни 1..255, конфликты разрешены,
+ * имя и lore без курсива). Резервный путь — стандартный Bukkit ItemMeta.
  */
 public final class EnchantService {
 
     private static final Pattern HEX_PATTERN = Pattern.compile("&#([0-9a-fA-F]{6})");
     private static final Pattern LEGACY_PATTERN = Pattern.compile("&([0-9a-fA-Fk-oK-OrR])");
     private static final Pattern RESOURCE_KEY_PATTERN = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
+
+    private static final Map<String, String> RUSSIAN_NAMES = createRussianNames();
 
     private final NbtItemAccess nbt;
     private Map<String, String> catalog = new TreeMap<>();
@@ -48,30 +50,35 @@ public final class EnchantService {
     }
 
     public String displayName(String key) {
-        String name = catalog.get(normalizeKey(key));
-        return name == null ? prettyKey(key) : name;
+        String normalized = normalizeKey(key);
+        return catalog.getOrDefault(normalized, prettyKey(normalized));
     }
 
-    /** Пересобирает каталог всех зачарований сервера (vanilla + моды). */
+    /** Пересобирает каталог всех зачарований сервера (vanilla + моды) с русскими названиями. */
     public void refreshCatalog() {
         Map<String, String> found = new TreeMap<>();
 
         // 1) Все зачарования, известные Bukkit (на Mohist сюда попадают и многие модные)
         for (Enchantment enchantment : Enchantment.values()) {
             String key = bukkitKey(enchantment);
-            if (key == null) {
-                continue;
+            if (key != null) {
+                found.putIfAbsent(key, nameForKey(key));
             }
-            found.putIfAbsent(key, prettyKey(key));
         }
 
         // 2) Полный реестр NMS: включает ВСЕ зачарования, зарегистрированные на сервере,
         //    даже те, для которых нет Bukkit-обёртки (Forge-моды на Mohist).
         for (String key : discoverNmsKeys()) {
-            found.putIfAbsent(key, prettyKey(key));
+            found.putIfAbsent(key, nameForKey(key));
         }
 
         this.catalog = found;
+    }
+
+    private static String nameForKey(String key) {
+        String normalized = normalizeKey(key);
+        String ru = RUSSIAN_NAMES.get(normalized);
+        return ru != null ? ru : prettyKey(normalized);
     }
 
     public static String normalizeKey(String raw) {
@@ -89,11 +96,8 @@ public final class EnchantService {
         try {
             Method getKey = enchantment.getClass().getMethod("getKey");
             Object key = getKey.invoke(enchantment);
-            if (key instanceof NamespacedKey) {
-                return ((NamespacedKey) key).toString();
-            }
             if (key != null) {
-                return key.toString();
+                return normalizeKey(key.toString());
             }
         } catch (Throwable ignored) {
             // Старые сборки API
@@ -268,7 +272,7 @@ public final class EnchantService {
         return copy;
     }
 
-    /** Устанавливает точный набор зачарований, полностью заменяя прежний. level=0 удаляет зачарование. */
+    /** Устанавливает точный набор зачарований, добавляя/обновляя переданные (level=0 удаляет). */
     public ItemStack replaceEnchantments(ItemStack item, Map<String, Integer> desired) {
         if (item == null || item.getType().isAir()) {
             return item;
@@ -332,11 +336,50 @@ public final class EnchantService {
         return copy;
     }
 
-    /** Меняет название и/или описание, сохраняя ВСЕ зачарования (включая модные). */
+    /**
+     * Меняет название и/или описание, сохраняя ВСЕ зачарования.
+     * При доступном NBT пишет JSON-компоненты с "italic":false (без курсива)
+     * напрямую в display.Name / display.Lore.
+     */
     public ItemStack setDisplay(ItemStack item, String displayNameOrNull, List<String> loreOrNull) {
         if (item == null || item.getType().isAir()) {
             return item;
         }
+        if (nbt.isAvailable()) {
+            Object nmsItem = nbt.toNms(item);
+            Object tag = nbt.getOrCreateCompound(nmsItem);
+            // getCompound() может вернуть новый отсоединённый тег, если ключа нет —
+            // поэтому проверяем наличие через get(String).
+            Object display = nbt.getTag(tag, "display");
+            if (display == null) {
+                display = nbt.newCompound();
+                nbt.putTag(tag, "display", display);
+            }
+            if (displayNameOrNull != null) {
+                if (displayNameOrNull.isEmpty()) {
+                    nbt.removeKey(display, "Name");
+                } else {
+                    nbt.putString(display, "Name", toJsonComponent(displayNameOrNull));
+                }
+            }
+            if (loreOrNull != null) {
+                if (loreOrNull.isEmpty()) {
+                    nbt.removeKey(display, "Lore");
+                } else {
+                    Object loreList = nbt.newList();
+                    for (String line : loreOrNull) {
+                        nbt.listAdd(loreList, nbt.newStringTag(toJsonComponent(line)));
+                    }
+                    nbt.putTag(display, "Lore", loreList);
+                }
+            }
+            if (nbt.getTag(display, "Name") == null && nbt.getTag(display, "Lore") == null) {
+                nbt.removeKey(tag, "display");
+            }
+            return nbt.toBukkit(nmsItem);
+        }
+
+        // Резервный путь через Bukkit ItemMeta с сохранением зачарований
         Map<String, Integer> enchants = getEnchantments(item);
         ItemStack result = item.clone();
         ItemMeta meta = result.getItemMeta();
@@ -360,6 +403,135 @@ public final class EnchantService {
         return replaceEnchantments(result, enchants);
     }
 
+    /** Преобразует текст с &-кодами в JSON text-компонент Minecraft с italic=false по умолчанию. */
+    public static String toJsonComponent(String raw) {
+        String legacy = colorize(raw);
+
+        StringBuilder result = new StringBuilder("{\"italic\":false,\"extra\":[");
+        StringBuilder current = new StringBuilder();
+        String color = null;
+        boolean bold = false;
+        boolean italic = false;
+        boolean underlined = false;
+        boolean strikethrough = false;
+        boolean obfuscated = false;
+        boolean first = true;
+
+        int i = 0;
+        while (i < legacy.length()) {
+            char c = legacy.charAt(i);
+            if (c == '§' && i + 1 < legacy.length()) {
+                char code = Character.toLowerCase(legacy.charAt(i + 1));
+                boolean styleChanged = flushSegment(result, current, color, bold, italic, underlined, strikethrough, obfuscated, first);
+                first = first && !styleChanged;
+                if (code >= '0' && code <= '9') {
+                    color = LEGACY_COLORS[code - '0'];
+                    bold = italic = underlined = strikethrough = obfuscated = false;
+                } else if (code >= 'a' && code <= 'f') {
+                    color = LEGACY_COLORS[code - 'a' + 10];
+                    bold = italic = underlined = strikethrough = obfuscated = false;
+                } else if (code == 'x' && i + 13 < legacy.length()
+                        && legacy.charAt(i + 2) == '§' && legacy.charAt(i + 4) == '§'
+                        && legacy.charAt(i + 6) == '§' && legacy.charAt(i + 8) == '§'
+                        && legacy.charAt(i + 10) == '§' && legacy.charAt(i + 12) == '§') {
+                    color = "#" + "" + legacy.charAt(i + 3) + legacy.charAt(i + 5)
+                            + legacy.charAt(i + 7) + legacy.charAt(i + 9)
+                            + legacy.charAt(i + 11) + legacy.charAt(i + 13);
+                    bold = italic = underlined = strikethrough = obfuscated = false;
+                    i += 13;
+                } else if (code == 'l') {
+                    bold = true;
+                } else if (code == 'o') {
+                    italic = true;
+                } else if (code == 'n') {
+                    underlined = true;
+                } else if (code == 'm') {
+                    strikethrough = true;
+                } else if (code == 'k') {
+                    obfuscated = true;
+                } else if (code == 'r') {
+                    color = null;
+                    bold = italic = underlined = strikethrough = obfuscated = false;
+                } else {
+                    // Неизвестный код: оставляем как обычный текст
+                    current.append('§').append(code);
+                    i++;
+                    continue;
+                }
+                i += 2;
+                continue;
+            }
+            current.append(c);
+            i++;
+        }
+        flushSegment(result, current, color, bold, italic, underlined, strikethrough, obfuscated, first);
+        result.append("]}");
+        return result.toString();
+    }
+
+    private static boolean flushSegment(StringBuilder out, StringBuilder text, String color,
+                                        boolean bold, boolean italic, boolean underlined,
+                                        boolean strikethrough, boolean obfuscated, boolean first) {
+        if (text.length() == 0) {
+            return false;
+        }
+        if (!first) {
+            out.append(',');
+        }
+        out.append("{\"text\":").append(jsonEscape(text.toString()));
+        if (color != null) {
+            out.append(",\"color\":\"").append(color).append('"');
+        }
+        if (bold) {
+            out.append(",\"bold\":true");
+        }
+        if (italic) {
+            out.append(",\"italic\":true");
+        } else {
+            out.append(",\"italic\":false");
+        }
+        if (underlined) {
+            out.append(",\"underlined\":true");
+        }
+        if (strikethrough) {
+            out.append(",\"strikethrough\":true");
+        }
+        if (obfuscated) {
+            out.append(",\"obfuscated\":true");
+        }
+        out.append('}');
+        text.setLength(0);
+        return true;
+    }
+
+    private static String jsonEscape(String text) {
+        StringBuilder out = new StringBuilder(text.length() + 2).append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        return out.append('"').toString();
+    }
+
+    private static final String[] LEGACY_COLORS = {
+            "black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple",
+            "gold", "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple",
+            "yellow", "white"
+    };
+
     public static String colorize(String text) {
         if (text == null) {
             return "";
@@ -375,5 +547,48 @@ public final class EnchantService {
         }
         hex.appendTail(hexOut);
         return LEGACY_PATTERN.matcher(hexOut.toString()).replaceAll("§$1");
+    }
+
+    private static Map<String, String> createRussianNames() {
+        Map<String, String> names = new LinkedHashMap<>();
+        names.put("minecraft:protection", "Защита");
+        names.put("minecraft:fire_protection", "Огнезащита");
+        names.put("minecraft:feather_falling", "Невесомость");
+        names.put("minecraft:blast_protection", "Взрывозащита");
+        names.put("minecraft:projectile_protection", "Защита от стрел");
+        names.put("minecraft:respiration", "Подводное дыхание");
+        names.put("minecraft:aqua_affinity", "Подводное зрение");
+        names.put("minecraft:thorns", "Шипы");
+        names.put("minecraft:depth_strider", "Скороход");
+        names.put("minecraft:frost_walker", "Ходьба по льду");
+        names.put("minecraft:binding_curse", "Проклятие привязки");
+        names.put("minecraft:soul_speed", "Скорость по душам");
+        names.put("minecraft:swift_sneak", "Быстрый крадущийся шаг");
+        names.put("minecraft:sharpness", "Острота");
+        names.put("minecraft:smite", "Кара");
+        names.put("minecraft:bane_of_arthropods", "Гроза членистоногих");
+        names.put("minecraft:knockback", "Отталкивание");
+        names.put("minecraft:fire_aspect", "Зажигание");
+        names.put("minecraft:looting", "Добыча");
+        names.put("minecraft:sweeping_edge", "Размашистый удар");
+        names.put("minecraft:efficiency", "Эффективность");
+        names.put("minecraft:silk_touch", "Шёлковое касание");
+        names.put("minecraft:fortune", "Удача");
+        names.put("minecraft:power", "Сила");
+        names.put("minecraft:punch", "Пробитие");
+        names.put("minecraft:flame", "Пламя");
+        names.put("minecraft:infinity", "Бесконечность");
+        names.put("minecraft:luck_of_the_sea", "Морская удача");
+        names.put("minecraft:lure", "Приманка");
+        names.put("minecraft:loyalty", "Верность");
+        names.put("minecraft:impaling", "Пронзание");
+        names.put("minecraft:riptide", "Течение");
+        names.put("minecraft:channeling", "Громовержец");
+        names.put("minecraft:multishot", "Многострельность");
+        names.put("minecraft:quick_charge", "Быстрая перезарядка");
+        names.put("minecraft:piercing", "Заострение");
+        names.put("minecraft:mending", "Починка");
+        names.put("minecraft:vanishing_curse", "Проклятие исчезновения");
+        return names;
     }
 }

@@ -21,6 +21,9 @@ import ru.funduk.administer.enchant.EnchantGui;
 import ru.funduk.administer.enchant.EnchantService;
 import ru.funduk.administer.enchant.NbtItemAccess;
 
+import java.util.Set;
+import java.util.UUID;
+
 /**
  * AdMiniSter — админ-инструменты для Minecraft 1.20.1 (Bukkit / Spigot / Paper / Mohist).
  * Использует только Bukkit API; доступ к NMS для произвольных зачарований — через
@@ -37,6 +40,7 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
     private EnchantGui gui;
     private CommandHandler commands;
     private int foodTaskId = -1;
+    private int tabTaskId = -1;
 
     @Override
     public void onEnable() {
@@ -59,6 +63,9 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
         Bukkit.getPluginManager().registerEvents(this, this);
         vanish.resyncAll();
         foodTaskId = Bukkit.getScheduler().runTaskTimer(this, food::tick, 20L, 10L).getTaskId();
+        // Страховка от плагинов, перерисовывающих таб (TAB, Layout и т.п.):
+        // повторно убираем скрытых игроков из tab list каждую секунду.
+        tabTaskId = Bukkit.getScheduler().runTaskTimer(this, this::resendTabRemoval, 20L, 20L).getTaskId();
 
         ConsoleReporter.success(this, "AdMiniSter v" + getDescription().getVersion() + " включён"
                 + " | NBT: " + (enchantService.getNbt().isAvailable() ? "да" : "нет (Bukkit fallback)")
@@ -73,6 +80,10 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
         if (foodTaskId != -1) {
             Bukkit.getScheduler().cancelTask(foodTaskId);
             foodTaskId = -1;
+        }
+        if (tabTaskId != -1) {
+            Bukkit.getScheduler().cancelTask(tabTaskId);
+            tabTaskId = -1;
         }
         if (gui != null) {
             gui.closeAll();
@@ -104,6 +115,20 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
 
     public EnchantService getEnchantService() {
         return enchantService;
+    }
+
+    private void resendTabRemoval() {
+        Set<UUID> vanished = state.getVanished();
+        if (vanished.isEmpty()) {
+            return;
+        }
+        for (UUID uuid : vanished) {
+            for (Player observer : Bukkit.getOnlinePlayers()) {
+                if (!observer.getUniqueId().equals(uuid)) {
+                    tabHider.removeFromTab(observer, uuid);
+                }
+            }
+        }
     }
 
     // === Слушатели событий ===

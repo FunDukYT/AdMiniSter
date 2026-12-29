@@ -3,20 +3,23 @@ package ru.funduk.administer.enchant;
 import org.bukkit.inventory.ItemStack;
 
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.Locale;
 import java.util.function.Predicate;
 
 /**
- * Доступ к NBT предмета через рефлексию без жёсткой привязки к NMS-версии.
+ * Доступ к NBT предмета через рефлексию без жёсткой привязки к NMS-версии и маппингу.
  *
  * Позволяет записывать ПРОИЗВОЛЬНЫЕ идентификаторы зачарований (включая modid:enchant
- * из Forge-модов на Mohist) и ПРОИЗВОЛЬНЫЕ уровни до 255, минуя ограничения
- * Bukkit ItemMeta (конфликты, максимальный уровень, список допустимых предметов).
+ * из Forge-модов на Mohist), ПРОИЗВОЛЬНЫЕ уровни до 255, конфликтующие зачарования,
+ * а также имя/lore без курсива — минуя ограничения Bukkit ItemMeta.
  *
- * Поиск методов идёт по сигнатурам, а не по именам, поэтому код работает и на
- * Mojang-mapped, и на реобфускарованных сборках CraftBukkit / Mohist.
+ * Методы ищутся по сигнатурам, а не по именам; для тега ItemStack
+ * используется прямое чтение/запись поля, если методы getTag/setTag недоступны
+ * (например, на Mohist с Forge-маппингом).
  */
 public final class NbtItemAccess {
 
@@ -38,7 +41,8 @@ public final class NbtItemAccess {
     private Method asBukkitCopy;
     private Method asCraftMirror;
     private Method itemGetTag;
-    private Method itemAddTag;
+    private Method itemSetTag;
+    private Field itemTagField;
 
     private Class<?> compoundClass;
     private Class<?> listClass;
@@ -46,6 +50,7 @@ public final class NbtItemAccess {
     private Constructor<?> compoundConstructor;
     private Constructor<?> listConstructor;
 
+    private Method compoundGetTag;
     private Method compoundGetCompound;
     private Method compoundPutTag;
     private Method compoundRemove;
@@ -98,7 +103,7 @@ public final class NbtItemAccess {
                 && m.getParameterCount() == 1
                 && m.getParameterTypes()[0].isAssignableFrom(ItemStack.class));
         if (asNmsCopy == null) {
-            asNmsCopy = findMethod(craftItemStackClass, m -> Modifier.isStatic(m.getModifiers())
+            asNmsCopy = findMethod("asNMSCopy", craftItemStackClass, m -> Modifier.isStatic(m.getModifiers())
                     && m.getParameterCount() == 1
                     && m.getParameterTypes()[0].isAssignableFrom(ItemStack.class)
                     && !ItemStack.class.isAssignableFrom(m.getReturnType())
@@ -114,7 +119,7 @@ public final class NbtItemAccess {
                 && m.getParameterTypes()[0].isAssignableFrom(nmsItemClass)
                 && ItemStack.class.isAssignableFrom(m.getReturnType()));
         if (asBukkitCopy == null) {
-            asBukkitCopy = findMethod(craftItemStackClass, m -> Modifier.isStatic(m.getModifiers())
+            asBukkitCopy = findMethod("asBukkitCopy", craftItemStackClass, m -> Modifier.isStatic(m.getModifiers())
                     && m.getParameterCount() == 1
                     && m.getParameterTypes()[0].isAssignableFrom(nmsItemClass)
                     && ItemStack.class.isAssignableFrom(m.getReturnType()));
@@ -122,8 +127,7 @@ public final class NbtItemAccess {
         asBukkitCopy.setAccessible(true);
 
         // asCraftMirror оборачивает NMS-предмет напрямую, НЕ пересобирая ItemMeta.
-        // Это критично: asBukkitCopy пересобирает ItemMeta и теряет модные зачарования,
-        // которых нет в Bukkit-реестре Enchantment.
+        // asBukkitCopy пересобирает ItemMeta и теряет модные зачарования.
         asCraftMirror = findOptionalMethod(craftItemStackClass, m -> m.getName().equals("asCraftMirror")
                 && Modifier.isStatic(m.getModifiers())
                 && m.getParameterCount() == 1
@@ -133,11 +137,18 @@ public final class NbtItemAccess {
             asCraftMirror.setAccessible(true);
         }
 
-        // CompoundTag: возвращается методом nmsItem.getTag()
-        itemGetTag = findMethod(nmsItemClass, m -> m.getParameterCount() == 0
-                && m.getReturnType().getName().endsWith("CompoundTag"));
-        itemGetTag.setAccessible(true);
-        compoundClass = itemGetTag.getReturnType();
+        // Класс CompoundTag стабилен на Mojang-mapped сборках (Spigot, Paper, Mohist/Forge).
+        try {
+            compoundClass = Class.forName("net.minecraft.nbt.CompoundTag");
+        } catch (ClassNotFoundException ignored) {
+            itemGetTag = findOptionalMethod(nmsItemClass, m -> m.getParameterCount() == 0
+                    && m.getReturnType().getName().endsWith("CompoundTag"));
+            if (itemGetTag == null) {
+                throw new IllegalStateException("CompoundTag class and ItemStack.getTag() not found");
+            }
+            itemGetTag.setAccessible(true);
+            compoundClass = itemGetTag.getReturnType();
+        }
         tagClass = null;
         for (Class<?> iface : compoundClass.getInterfaces()) {
             if (iface.getSimpleName().equals("Tag")) {
@@ -149,17 +160,39 @@ public final class NbtItemAccess {
             tagClass = compoundClass.getSuperclass();
         }
 
-        itemAddTag = findOptionalMethod(nmsItemClass, m -> m.getName().equals("setTag")
+        itemGetTag = findOptionalMethod(nmsItemClass, m -> !Modifier.isStatic(m.getModifiers())
+                && m.getParameterCount() == 0
+                && compoundClass.isAssignableFrom(m.getReturnType()));
+        if (itemGetTag != null) {
+            itemGetTag.setAccessible(true);
+        }
+        itemSetTag = findOptionalMethod(nmsItemClass, m -> m.getName().equals("setTag")
                 && !Modifier.isStatic(m.getModifiers())
                 && m.getParameterCount() == 1
                 && m.getParameterTypes()[0].isAssignableFrom(compoundClass));
-        if (itemAddTag == null) {
-            itemAddTag = findMethod(nmsItemClass, m -> !Modifier.isStatic(m.getModifiers())
+        if (itemSetTag == null) {
+            itemSetTag = findOptionalMethod(nmsItemClass, m -> !Modifier.isStatic(m.getModifiers())
                     && m.getParameterCount() == 1
                     && m.getParameterTypes()[0].isAssignableFrom(compoundClass)
                     && m.getReturnType() == void.class);
         }
-        itemAddTag.setAccessible(true);
+        if (itemSetTag != null) {
+            itemSetTag.setAccessible(true);
+        }
+        // Прямое поле tag в ItemStack — запасной путь, если методы переименованы/удалены модом.
+        for (Field field : nmsItemClass.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers()) && compoundClass.isAssignableFrom(field.getType())) {
+                itemTagField = field;
+                itemTagField.setAccessible(true);
+                break;
+            }
+        }
+        if (itemGetTag == null && itemTagField == null) {
+            throw new IllegalStateException("Neither getTag() nor tag field found in " + nmsItemClass.getName());
+        }
+        if (itemSetTag == null && itemTagField == null) {
+            throw new IllegalStateException("Neither setTag() nor tag field found in " + nmsItemClass.getName());
+        }
 
         compoundConstructor = compoundClass.getDeclaredConstructor();
         compoundConstructor.setAccessible(true);
@@ -169,24 +202,29 @@ public final class NbtItemAccess {
         listConstructor = listClass.getDeclaredConstructor();
         listConstructor.setAccessible(true);
 
-        compoundGetCompound = findMethod(compoundClass, m -> m.getParameterCount() == 1
+        compoundGetTag = findMethod("get(String)", compoundClass, m -> m.getParameterCount() == 1
+                && m.getParameterTypes()[0] == String.class
+                && m.getReturnType() == tagClass);
+        compoundGetTag.setAccessible(true);
+
+        compoundGetCompound = findMethod("getCompound(String)", compoundClass, m -> m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == String.class
                 && compoundClass.isAssignableFrom(m.getReturnType()));
         compoundGetCompound.setAccessible(true);
 
-        compoundPutTag = findMethod(compoundClass, m -> m.getParameterCount() == 2
+        compoundPutTag = findMethod("put(String, Tag)", compoundClass, m -> m.getParameterCount() == 2
                 && m.getParameterTypes()[0] == String.class
                 && m.getParameterTypes()[1].isAssignableFrom(tagClass)
                 && m.getParameterTypes()[1] != String.class);
         compoundPutTag.setAccessible(true);
 
-        compoundRemove = findMethod(compoundClass, m -> m.getParameterCount() == 1
+        compoundRemove = findMethod("remove(String)", compoundClass, m -> m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == String.class
                 && (m.getReturnType() == void.class || m.getReturnType().isAssignableFrom(tagClass))
                 && m != compoundGetCompound);
         compoundRemove.setAccessible(true);
 
-        compoundGetString = findMethod(compoundClass, m -> m.getParameterCount() == 1
+        compoundGetString = findMethod("getString(String)", compoundClass, m -> m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == String.class
                 && m.getReturnType() == String.class);
         compoundGetString.setAccessible(true);
@@ -195,13 +233,13 @@ public final class NbtItemAccess {
                 && m.getParameterTypes()[0] == String.class
                 && m.getReturnType() == short.class);
         if (compoundGetShort == null) {
-            compoundGetShort = findMethod(compoundClass, m -> m.getParameterCount() == 1
+            compoundGetShort = findMethod("getShort(String)", compoundClass, m -> m.getParameterCount() == 1
                     && m.getParameterTypes()[0] == String.class
                     && m.getReturnType() == int.class);
         }
         compoundGetShort.setAccessible(true);
 
-        compoundPutString = findMethod(compoundClass, m -> m.getParameterCount() == 2
+        compoundPutString = findMethod("putString(String, String)", compoundClass, m -> m.getParameterCount() == 2
                 && m.getParameterTypes()[0] == String.class
                 && m.getParameterTypes()[1] == String.class);
         compoundPutString.setAccessible(true);
@@ -210,10 +248,10 @@ public final class NbtItemAccess {
                 && m.getParameterTypes()[0] == String.class
                 && m.getParameterTypes()[1] == short.class);
         if (compoundPutShort == null) {
-            compoundPutShort = findMethod(compoundClass, m -> m.getParameterCount() == 2
+            compoundPutShort = findMethod("putShort(String, int)", compoundClass, m -> m.getParameterCount() == 2
                     && m.getParameterTypes()[0] == String.class
                     && m.getParameterTypes()[1] == int.class
-                    && m.getReturnType().getSimpleName().toLowerCase(java.util.Locale.ROOT).contains("short"));
+                    && m.getReturnType().getSimpleName().toLowerCase(Locale.ROOT).contains("short"));
         }
         compoundPutShort.setAccessible(true);
 
@@ -231,23 +269,23 @@ public final class NbtItemAccess {
             compoundGetList.setAccessible(true);
         }
 
-        listSize = findMethod(listClass, m -> m.getParameterCount() == 0 && m.getReturnType() == int.class);
+        listSize = findMethod("size()", listClass, m -> m.getParameterCount() == 0 && m.getReturnType() == int.class);
         listSize.setAccessible(true);
 
         listAdd = findOptionalMethod(listClass, m -> m.getParameterCount() == 2
                 && m.getParameterTypes()[0] == int.class
                 && m.getParameterTypes()[1].isAssignableFrom(tagClass));
         if (listAdd == null) {
-            listAdd = findMethod(listClass, m -> m.getParameterCount() == 1
+            listAdd = findMethod("add(Tag)", listClass, m -> m.getParameterCount() == 1
                     && m.getParameterTypes()[0].isAssignableFrom(tagClass));
         }
         listAdd.setAccessible(true);
 
-        listRemove = findMethod(listClass, m -> m.getParameterCount() == 1
+        listRemove = findMethod("remove(int)", listClass, m -> m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == int.class);
         listRemove.setAccessible(true);
 
-        listGetCompound = findMethod(listClass, m -> m.getParameterCount() == 1
+        listGetCompound = findMethod("getCompound(int)", listClass, m -> m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == int.class
                 && compoundClass.isAssignableFrom(m.getReturnType()));
         listGetCompound.setAccessible(true);
@@ -265,14 +303,25 @@ public final class NbtItemAccess {
     }
 
     public Object invokeGetTag(Object nmsItem) {
-        return invoke(itemGetTag, nmsItem);
+        if (itemGetTag != null) {
+            return invoke(itemGetTag, nmsItem);
+        }
+        return getField(itemTagField, nmsItem);
+    }
+
+    public void setTag(Object nmsItem, Object compound) {
+        if (itemSetTag != null) {
+            invoke(itemSetTag, nmsItem, compound);
+        } else {
+            setField(itemTagField, nmsItem, compound);
+        }
     }
 
     public Object getOrCreateCompound(Object nmsItem) {
-        Object tag = invoke(itemGetTag, nmsItem);
+        Object tag = invokeGetTag(nmsItem);
         if (tag == null) {
             tag = newCompound();
-            invoke(itemAddTag, nmsItem, tag);
+            setTag(nmsItem, tag);
         }
         return tag;
     }
@@ -285,12 +334,16 @@ public final class NbtItemAccess {
         return construct(listConstructor);
     }
 
+    public Object getTag(Object compound, String key) {
+        return invoke(compoundGetTag, compound, key);
+    }
+
     public Object getCompound(Object compound, String key) {
         return invoke(compoundGetCompound, compound, key);
     }
 
     public Object getOrCreateCompound(Object compound, String key) {
-        Object result = getCompound(compound, key);
+        Object result = getTag(compound, key);
         if (result == null) {
             result = newCompound();
             putTag(compound, key, result);
@@ -327,6 +380,13 @@ public final class NbtItemAccess {
         }
     }
 
+    /** Создаёт отдельный StringTag для добавления в ListTag (например, для display.Lore). */
+    public Object newStringTag(String value) {
+        Object temp = newCompound();
+        putString(temp, "v", value);
+        return getTag(temp, "v");
+    }
+
     public Object getList(Object compound, String key) {
         if (compoundGetListByType != null) {
             Object result = invoke(compoundGetListByType, compound, key, 10);
@@ -361,20 +421,21 @@ public final class NbtItemAccess {
         return invoke(listGetCompound, list, index);
     }
 
-    private static Method findMethod(Class<?> clazz, Predicate<Method> predicate) throws NoSuchMethodException {
-        Method found = findOptionalMethod(clazz, predicate);
-        if (found == null) {
-            throw new NoSuchMethodException("Подходящий метод не найден в " + clazz.getName());
-        }
-        return found;
-    }
-
     private static boolean isObjectMethod(Method method) {
         return method.getDeclaringClass() == Object.class
                 || method.getName().equals("hashCode")
                 || method.getName().equals("toString")
                 || method.getName().equals("equals")
                 || method.getName().equals("getClass");
+    }
+
+    private static Method findMethod(String stage, Class<?> clazz, Predicate<Method> predicate)
+            throws NoSuchMethodException {
+        Method found = findOptionalMethod(clazz, predicate);
+        if (found == null) {
+            throw new NoSuchMethodException("Этап '" + stage + "': подходящий метод не найден в " + clazz.getName());
+        }
+        return found;
     }
 
     private static Method findOptionalMethod(Class<?> clazz, Predicate<Method> predicate) {
@@ -407,16 +468,33 @@ public final class NbtItemAccess {
         }
     }
 
+    private static Object getField(Field field, Object target) {
+        try {
+            return field.get(target);
+        } catch (IllegalAccessException ex) {
+            throw new IllegalStateException("Ошибка чтения поля " + field.getName(), ex);
+        }
+    }
+
+    private static void setField(Field field, Object target, Object value) {
+        try {
+            field.set(target, value);
+        } catch (IllegalAccessException ex) {
+            throw new IllegalStateException("Ошибка записи поля " + field.getName(), ex);
+        }
+    }
+
     /** Отладочная информация о найденных методах (только для консоли). */
     public String describe() {
         return "CraftItemStack=" + (craftItemStackClass == null ? "null" : craftItemStackClass.getName())
                 + ", getTag=" + (itemGetTag == null ? "null" : itemGetTag.getName())
+                + ", setTag=" + (itemSetTag == null ? "null" : itemSetTag.getName())
+                + ", tagField=" + (itemTagField == null ? "null" : itemTagField.getName())
                 + ", compound=" + (compoundClass == null ? "null" : compoundClass.getName())
                 + ", list=" + (listClass == null ? "null" : listClass.getName())
                 + ", put=" + (compoundPutTag == null ? "null" : compoundPutTag.getName())
                 + ", putString=" + (compoundPutString == null ? "null" : compoundPutString.getName())
                 + ", getList=" + (compoundGetListByType == null ? "null" : compoundGetListByType.getName())
-                + ", mirror=" + (asCraftMirror == null ? "null" : asCraftMirror.getName())
-                + ", addTag=" + (itemAddTag == null ? "null" : itemAddTag.getName());
+                + ", mirror=" + (asCraftMirror == null ? "null" : asCraftMirror.getName());
     }
 }

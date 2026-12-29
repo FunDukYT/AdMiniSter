@@ -261,6 +261,7 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
                     + " | PlayerInfoRemove: " + (plugin.getTabHider().isAvailable() ? "доступен" : "не используется"));
             if (!enchantService.getNbt().isAvailable()) {
                 ConsoleReporter.warn(plugin, "[status] Причина недоступности NBT: " + enchantService.getNbt().getError());
+                ConsoleReporter.info(plugin, "[status] Диагностика NBT: " + enchantService.getNbt().describe());
             }
             return;
         }
