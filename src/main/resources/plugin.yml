@@ -30,7 +30,7 @@ commands:
     permission-message: ""
   administer:
     description: "Управление плагином (перезагрузка, статус)"
-    usage: "/administer [reload]"
+    usage: "/administer [reload|status|selftest]"
     permission: administer.reload
     permission-message: ""
 

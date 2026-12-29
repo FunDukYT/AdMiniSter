@@ -1,6 +1,7 @@
 package ru.funduk.administer;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
@@ -275,7 +276,28 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
                     + enchantService.getCatalog().size() + "), скрытие восстановлено");
             return;
         }
-        usage("administer", "/administer [reload|status]");
+        if (args[0].equalsIgnoreCase("selftest")) {
+            runSelfTest();
+            return;
+        }
+        usage("administer", "/administer [reload|status|selftest]");
+    }
+
+    private void runSelfTest() {
+        var nbt = enchantService.getNbt();
+        ConsoleReporter.info(plugin, "[selftest] " + nbt.describe());
+        if (!nbt.isAvailable()) {
+            ConsoleReporter.error(plugin, "[selftest] NBT недоступен: " + nbt.getError());
+            return;
+        }
+        ItemStack probe = new ItemStack(Material.DIAMOND_SWORD);
+        ConsoleReporter.info(plugin, "[selftest] старт: " + nbt.describeTag(nbt.toNms(probe)));
+        ItemStack enchanted = enchantService.applyEnchantment(probe, "minecraft:sharpness", 255);
+        ConsoleReporter.info(plugin, "[selftest] после зачарования: "
+                + nbt.describeTag(nbt.toNms(enchanted))
+                + " | прочитано: " + enchantService.getEnchantments(enchanted));
+        ItemStack named = enchantService.setDisplay(enchanted, "&6Тест", Collections.singletonList("&aЛор"));
+        ConsoleReporter.info(plugin, "[selftest] после имени/lore: " + nbt.describeTag(nbt.toNms(named)));
     }
 
     @Override

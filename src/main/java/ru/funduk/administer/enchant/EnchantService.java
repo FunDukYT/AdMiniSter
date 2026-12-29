@@ -254,7 +254,7 @@ public final class EnchantService {
             return item;
         }
         if (nbt.isAvailable()) {
-            Object nmsItem = nbt.toNms(item);
+            Object nmsItem = nbt.getLiveNmsHandle(item);
             Object tag = nbt.invokeGetTag(nmsItem);
             if (tag != null) {
                 nbt.removeKey(tag, enchantmentsKey(item));
@@ -294,7 +294,7 @@ public final class EnchantService {
         old.putAll(next);
 
         if (nbt.isAvailable()) {
-            Object nmsItem = nbt.toNms(item);
+            Object nmsItem = nbt.getLiveNmsHandle(item);
             Object tag = nbt.getOrCreateCompound(nmsItem);
             String listKey = enchantmentsKey(item);
             Object list = nbt.newList();
@@ -346,7 +346,7 @@ public final class EnchantService {
             return item;
         }
         if (nbt.isAvailable()) {
-            Object nmsItem = nbt.toNms(item);
+            Object nmsItem = nbt.getLiveNmsHandle(item);
             Object tag = nbt.getOrCreateCompound(nmsItem);
             // getCompound() может вернуть новый отсоединённый тег, если ключа нет —
             // поэтому проверяем наличие через get(String).

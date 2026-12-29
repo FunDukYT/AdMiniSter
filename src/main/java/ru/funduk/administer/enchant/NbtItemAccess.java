@@ -44,6 +44,7 @@ public final class NbtItemAccess {
     private Method itemGetTag;
     private Method itemSetTag;
     private Field itemTagField;
+    private Field craftItemHandleField;
 
     private Class<?> compoundClass;
     private Class<?> baseTagClass;
@@ -173,6 +174,16 @@ public final class NbtItemAccess {
             }
             itemGetTag.setAccessible(true);
             compoundClass = itemGetTag.getReturnType();
+        }
+
+        // CraftItemStack.handle указывает на ЖИВОЙ NMS ItemStack внутри инвентаря.
+        for (Field field : allFields(craftItemStackClass)) {
+            if (!Modifier.isStatic(field.getModifiers())
+                    && nmsItemClass.isAssignableFrom(field.getType())) {
+                craftItemHandleField = field;
+                craftItemHandleField.setAccessible(true);
+                break;
+            }
         }
 
         String nbtPackage = compoundClass.getPackage().getName();
@@ -432,11 +443,30 @@ public final class NbtItemAccess {
         return invoke(asNmsCopy, null, item);
     }
 
+    /**
+     * Для CraftItemStack возвращает ЖИВОЙ NMS-объект из инвентаря (поле handle),
+     * чтобы правки не терялись при копировании/пересборке ItemMeta на Mohist.
+     */
+    public Object getLiveNmsHandle(ItemStack item) {
+        if (craftItemHandleField != null && craftItemStackClass.isInstance(item)) {
+            Object handle = getField(craftItemHandleField, item);
+            if (handle != null) {
+                return handle;
+            }
+        }
+        return toNms(item);
+    }
+
     public ItemStack toBukkit(Object nmsItem) {
         if (asCraftMirror != null) {
             return (ItemStack) invoke(asCraftMirror, null, nmsItem);
         }
         return (ItemStack) invoke(asBukkitCopy, null, nmsItem);
+    }
+
+    public String describeTag(Object nmsItem) {
+        Object tag = invokeGetTag(nmsItem);
+        return tag == null ? "<tag=null>" : tag.toString();
     }
 
     public Object invokeGetTag(Object nmsItem) {
@@ -651,6 +681,7 @@ public final class NbtItemAccess {
                 + ", getList=" + (compoundGetListByType == null ? "null" : compoundGetListByType.getName())
                 + ", mirror=" + (asCraftMirror == null ? "null" : asCraftMirror.getName())
                 + ", listEntries=" + (listEntriesField == null ? "null" : listEntriesField.getName())
-                + ", tagGetId=" + (tagGetId == null ? "null" : tagGetId.getName());
+                + ", tagGetId=" + (tagGetId == null ? "null" : tagGetId.getName())
+                + ", handleField=" + (craftItemHandleField == null ? "null" : craftItemHandleField.getName());
     }
 }

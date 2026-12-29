@@ -127,6 +127,7 @@ public final class EnchantGui {
                 ItemStack item = session.target.getInventory().getItemInMainHand();
                 if (isEditable(item)) {
                     session.target.getInventory().setItemInMainHand(service.clearEnchantments(item));
+                    session.target.updateInventory();
                     ConsoleReporter.success(plugin, "[GUI] Сняты все зачарования с предмета игрока "
                             + session.target.getName() + " (админ: " + session.viewer.getName() + ")");
                     reopen(session);
@@ -412,6 +413,7 @@ public final class EnchantGui {
                 ItemStack item = session.target.getInventory().getItemInMainHand();
                 if (isEditable(item)) {
                     session.target.getInventory().setItemInMainHand(service.setDisplay(item, text, null));
+                    session.target.updateInventory();
                     ConsoleReporter.success(plugin, "[GUI] Название предмета игрока " + session.target.getName()
                             + " обновлено (админ: " + session.viewer.getName() + ")");
                 }
@@ -424,6 +426,7 @@ public final class EnchantGui {
                             ? Collections.emptyList()
                             : java.util.Arrays.stream(text.split(";", -1)).map(String::trim).toList();
                     session.target.getInventory().setItemInMainHand(service.setDisplay(item, null, lines));
+                    session.target.updateInventory();
                     ConsoleReporter.success(plugin, "[GUI] Описание предмета игрока " + session.target.getName()
                             + " обновлено (админ: " + session.viewer.getName() + ")");
                 }
@@ -446,8 +449,17 @@ public final class EnchantGui {
             ConsoleReporter.error(plugin, "[GUI] У игрока " + session.target.getName() + " нет предмета в главной руке");
             return;
         }
-        session.target.getInventory().setItemInMainHand(service.applyEnchantment(item, key, level));
-        if (level <= 0) {
+        ItemStack updated = service.applyEnchantment(item, key, level);
+        session.target.getInventory().setItemInMainHand(updated);
+        session.target.updateInventory();
+        Integer actual = service.getEnchantments(session.target.getInventory().getItemInMainHand())
+                .get(EnchantService.normalizeKey(key));
+        boolean ok = level <= 0 ? actual == null : Integer.valueOf(level).equals(actual);
+        if (!ok) {
+            ConsoleReporter.error(plugin, "[GUI] НЕ подтверждено применение зачарования " + key + " уровня " + level
+                    + " у " + session.target.getName() + "; NBT: " + service.getNbt().describeTag(
+                    service.getNbt().getLiveNmsHandle(session.target.getInventory().getItemInMainHand())));
+        } else if (level <= 0) {
             ConsoleReporter.success(plugin, "[GUI] Зачарование " + key + " снято с предмета игрока "
                     + session.target.getName() + " (админ: " + session.viewer.getName() + ")");
         } else {
