@@ -177,24 +177,29 @@ public final class NbtItemAccess {
 
         String nbtPackage = compoundClass.getPackage().getName();
 
-        itemGetTag = findOptionalMethod(nmsItemClass, m -> !Modifier.isStatic(m.getModifiers())
-                && m.getParameterCount() == 0
-                && compoundClass.isAssignableFrom(m.getReturnType()));
-        if (itemGetTag != null) {
-            itemGetTag.setAccessible(true);
-        }
-        itemSetTag = findOptionalMethod(nmsItemClass, m -> m.getName().equals("setTag")
-                && !Modifier.isStatic(m.getModifiers())
-                && m.getParameterCount() == 1
-                && m.getParameterTypes()[0].isAssignableFrom(compoundClass));
-        if (itemSetTag == null) {
-            itemSetTag = findOptionalMethod(nmsItemClass, m -> !Modifier.isStatic(m.getModifiers())
+        // Поле tag однозначно; методы getTag()/setTag(CompoundTag) на обфусцированном
+        // Mohist неотличимы от getTagClone()/load()/processEnchantOrder() по сигнатуре,
+        // поэтому используем поле как основной путь, а методы — только если поля нет.
+        if (itemTagField == null) {
+            itemGetTag = findOptionalMethod(nmsItemClass, m -> m.getName().equals("getTag")
+                    && !Modifier.isStatic(m.getModifiers())
+                    && m.getParameterCount() == 0
+                    && compoundClass.isAssignableFrom(m.getReturnType()));
+            if (itemGetTag == null) {
+                itemGetTag = findOptionalMethod(nmsItemClass, m -> !Modifier.isStatic(m.getModifiers())
+                        && m.getParameterCount() == 0
+                        && compoundClass.isAssignableFrom(m.getReturnType()));
+            }
+            if (itemGetTag != null) {
+                itemGetTag.setAccessible(true);
+            }
+            itemSetTag = findOptionalMethod(nmsItemClass, m -> m.getName().equals("setTag")
+                    && !Modifier.isStatic(m.getModifiers())
                     && m.getParameterCount() == 1
-                    && m.getParameterTypes()[0].isAssignableFrom(compoundClass)
-                    && m.getReturnType() == void.class);
-        }
-        if (itemSetTag != null) {
-            itemSetTag.setAccessible(true);
+                    && m.getParameterTypes()[0].isAssignableFrom(compoundClass));
+            if (itemSetTag != null) {
+                itemSetTag.setAccessible(true);
+            }
         }
         if (itemGetTag == null && itemTagField == null) {
             throw new IllegalStateException("Neither getTag() nor tag field found in " + nmsItemClass.getName());
@@ -435,17 +440,17 @@ public final class NbtItemAccess {
     }
 
     public Object invokeGetTag(Object nmsItem) {
-        if (itemGetTag != null) {
-            return invoke(itemGetTag, nmsItem);
+        if (itemTagField != null) {
+            return getField(itemTagField, nmsItem);
         }
-        return getField(itemTagField, nmsItem);
+        return invoke(itemGetTag, nmsItem);
     }
 
     public void setTag(Object nmsItem, Object compound) {
-        if (itemSetTag != null) {
-            invoke(itemSetTag, nmsItem, compound);
-        } else {
+        if (itemTagField != null) {
             setField(itemTagField, nmsItem, compound);
+        } else {
+            invoke(itemSetTag, nmsItem, compound);
         }
     }
 
