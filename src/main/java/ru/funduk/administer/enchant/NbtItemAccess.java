@@ -44,6 +44,7 @@ public final class NbtItemAccess {
     private Method itemGetTag;
     private Method itemSetTag;
     private Field itemTagField;
+    private String tagFieldCandidates = "";
     private Field craftItemHandleField;
 
     private Class<?> compoundClass;
@@ -144,15 +145,37 @@ public final class NbtItemAccess {
         // === 1. Класс CompoundTag / NBTTagCompound ===
         // Ищем по полю тега в ItemStack (самый надёжный способ при любом маппинге),
         // затем по известным именам классов, затем по методу getTag().
+        List<Field> compoundFields = new ArrayList<>();
         for (Field field : allFields(nmsItemClass)) {
             if (!Modifier.isStatic(field.getModifiers())
                     && inNbtPackage(field.getType())
                     && field.getType().getSimpleName().toLowerCase(Locale.ROOT).contains("compound")) {
+                compoundFields.add(field);
+            }
+        }
+        tagFieldCandidates = compoundFields.stream().map(Field::getName).collect(java.util.stream.Collectors.joining(","));
+        // У Forge/Mohist в ItemStack может быть поле capNBT (для capability),
+        // которое для обычных предметов всегда null. Нужен именно тег 'tag'.
+        for (Field field : compoundFields) {
+            if (field.getName().equals("tag")) {
                 itemTagField = field;
-                itemTagField.setAccessible(true);
-                compoundClass = field.getType();
                 break;
             }
+        }
+        if (itemTagField == null) {
+            for (Field field : compoundFields) {
+                if (!field.getName().toLowerCase(Locale.ROOT).contains("cap")) {
+                    itemTagField = field;
+                    break;
+                }
+            }
+        }
+        if (itemTagField == null && !compoundFields.isEmpty()) {
+            itemTagField = compoundFields.get(0);
+        }
+        if (itemTagField != null) {
+            itemTagField.setAccessible(true);
+            compoundClass = itemTagField.getType();
         }
         if (compoundClass == null) {
             for (String name : new String[]{"net.minecraft.nbt.CompoundTag", "net.minecraft.nbt.NBTTagCompound"}) {
@@ -682,6 +705,7 @@ public final class NbtItemAccess {
                 + ", mirror=" + (asCraftMirror == null ? "null" : asCraftMirror.getName())
                 + ", listEntries=" + (listEntriesField == null ? "null" : listEntriesField.getName())
                 + ", tagGetId=" + (tagGetId == null ? "null" : tagGetId.getName())
-                + ", handleField=" + (craftItemHandleField == null ? "null" : craftItemHandleField.getName());
+                + ", handleField=" + (craftItemHandleField == null ? "null" : craftItemHandleField.getName())
+                + ", compoundFields=[" + tagFieldCandidates + "]";
     }
 }
