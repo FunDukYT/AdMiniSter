@@ -82,7 +82,7 @@
 ## Установка
 
 1. Скачайте JAR из [Releases](https://github.com/FunDukYT/AdMiniSter/releases) (или соберите из исходников).
-2. Поместите `AdMiniSter-1.0.2.jar` в папку `plugins/`.
+2. Поместите `AdMiniSter-1.0.3.jar` в папку `plugins/`.
 3. Перезапустите сервер. Требуется **Java 17+** (Minecraft 1.20.1).
 4. При необходимости выдайте права через ваш плагин прав (по умолчанию доступ только у операторов).
 
@@ -93,7 +93,7 @@
 ```bash
 mvn clean package
 ```
-Готовый файл: `target/AdMiniSter-1.0.2.jar`.
+Готовый файл: `target/AdMiniSter-1.0.3.jar`.
 
 ## Технические детали
 

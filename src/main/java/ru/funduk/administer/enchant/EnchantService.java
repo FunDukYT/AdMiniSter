@@ -465,7 +465,9 @@ public final class EnchantService {
     public static String toJsonComponent(String raw) {
         String legacy = colorize(raw);
 
-        StringBuilder result = new StringBuilder("{\"italic\":false,\"extra\":[");
+        // Minecraft 1.20.1 Component.Serializer требует поле "text" в корневом объекте,
+        // иначе JSON не распознаётся как TextComponent и имя не отображается.
+        StringBuilder result = new StringBuilder("{\"text\":\"\",\"italic\":false,\"extra\":[");
         StringBuilder current = new StringBuilder();
         String color = null;
         boolean bold = false;
