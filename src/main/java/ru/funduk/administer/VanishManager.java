@@ -2,20 +2,22 @@ package ru.funduk.administer;
 
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.plugin.Plugin;
 
+import java.util.Locale;
 import java.util.UUID;
 
 /**
  * Абсолютное скрытие игрока:
- *  - убирается из таба (hidePlayer + страховка PlayerInfoRemove);
+ *  - убирается из таба (hidePlayer + PlayerInfoRemove + периодическая очистка);
  *  - скрывается из мира для всех игроков (hidePlayer);
  *  - переводится в режим наблюдателя (SPECTATOR), прежний режим запоминается;
- *  - сообщения входа/выхода/смерти подавляются;
- *  - чат, урон и агрессия мобов блокируются;
- *  - состояние сохраняется между перезапусками.
+ *  - выставляется флаг "vanished" в метаданных (совместимость с TAB/Essentials/CMI);
+ *  - сообщения входа/выхода/смерти подавляются, чат, урон и агрессия мобов блокируются;
+ *  - состояние сохраняется в data.yml, в т.ч. для оффлайн-игроков и входа сразу в vanish.
  */
 public final class VanishManager {
 
@@ -38,7 +40,7 @@ public final class VanishManager {
     }
 
     public int vanishedCount() {
-        return state.getVanished().size();
+        return state.getVanished().size() + state.getVanishedNames().size();
     }
 
     public void toggle(Player target, String initiator) {
@@ -46,6 +48,34 @@ public final class VanishManager {
             unvanish(target, initiator);
         } else {
             vanish(target, initiator);
+        }
+    }
+
+    /** Переключает vanish для игрока, в сети он или нет. */
+    public void toggleOffline(OfflinePlayer target, String initiator) {
+        if (target.isOnline() && target.getPlayer() != null) {
+            toggle(target.getPlayer(), initiator);
+            return;
+        }
+        String name = target.getName();
+        if (name == null || name.isEmpty()) {
+            ConsoleReporter.error(plugin, "[vanish] Не удалось определить ник игрока");
+            return;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        UUID uuid = target.getUniqueId();
+        if (state.getVanished().contains(uuid) || state.getVanishedNames().contains(lower)) {
+            state.getVanished().remove(uuid);
+            state.getVanishedNames().remove(lower);
+            state.save();
+            ConsoleReporter.success(plugin, "[vanish] Игрок " + name
+                    + " (offline) больше не будет скрыт при входе (инициатор: " + initiator + ")");
+        } else {
+            state.getVanished().add(uuid);
+            state.getVanishedNames().add(lower);
+            state.save();
+            ConsoleReporter.success(plugin, "[vanish] Игрок " + name
+                    + " (offline) будет сразу скрыт при входе (инициатор: " + initiator + ")");
         }
     }
 
@@ -60,6 +90,7 @@ public final class VanishManager {
                 previousMode == GameMode.SPECTATOR ? GameMode.SURVIVAL.name() : previousMode.name());
         state.getPreviousInvulnerable().put(uuid, target.isInvulnerable());
         state.getVanished().add(uuid);
+        state.getVanishedNames().remove(target.getName().toLowerCase(Locale.ROOT));
 
         applyToOnline(target);
         setVanishedMetadata(target, true);
@@ -78,6 +109,7 @@ public final class VanishManager {
         }
         UUID uuid = target.getUniqueId();
         state.getVanished().remove(uuid);
+        state.getVanishedNames().remove(target.getName().toLowerCase(Locale.ROOT));
 
         String modeName = state.getPreviousGameModes().remove(uuid);
         GameMode previousMode = safeMode(modeName);
@@ -103,6 +135,7 @@ public final class VanishManager {
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (isVanished(player)) {
                 applyToOnline(player);
+                setVanishedMetadata(player, true);
             } else {
                 for (UUID vanishedUuid : state.getVanished()) {
                     Player vanished = Bukkit.getPlayer(vanishedUuid);
@@ -115,10 +148,15 @@ public final class VanishManager {
         }
     }
 
-    /** Вызывается при входе игрока: скрывает его от всех и прячет от него других скрытых. */
+    /** Вызывается при входе игрока: при необходимости сразу уводит в vanish и скрывает от всех. */
     public void onJoin(Player player) {
         UUID uuid = player.getUniqueId();
-        if (isVanished(player)) {
+        String lower = player.getName().toLowerCase(Locale.ROOT);
+        boolean shouldVanish = state.shouldVanishOnJoin(player);
+
+        if (shouldVanish) {
+            state.getVanishedNames().remove(lower);
+            boolean already = state.getVanished().add(uuid);
             String modeName = state.getPreviousGameModes().get(uuid);
             if (modeName == null) {
                 GameMode current = player.getGameMode();
@@ -130,6 +168,10 @@ public final class VanishManager {
             setVanishedMetadata(player, true);
             player.setGameMode(GameMode.SPECTATOR);
             player.setInvulnerable(true);
+            state.save();
+            if (!already) {
+                ConsoleReporter.success(plugin, "[vanish] Игрок " + player.getName() + " вошёл сразу в vanish");
+            }
         } else {
             for (UUID vanishedUuid : state.getVanished()) {
                 Player vanished = Bukkit.getPlayer(vanishedUuid);

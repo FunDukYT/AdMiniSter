@@ -1,14 +1,18 @@
 package ru.funduk.administer;
 
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.entity.Player;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.Plugin;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -16,12 +20,15 @@ import java.util.logging.Level;
 
 /**
  * Хранит состояние vanish / infinite food между перезапусками сервера.
+ * Для оффлайн-игроков дополнительно запоминаются ники (чтобы при входе
+ * состояние применилось даже при несовпадении offline/online UUID).
  */
 public final class StateStore {
 
     private final Plugin plugin;
     private final File file;
     private final Set<UUID> vanished = new HashSet<>();
+    private final Set<String> vanishedNames = new HashSet<>();
     private final Map<UUID, String> previousGameModes = new HashMap<>();
     private final Map<UUID, Boolean> previousInvulnerable = new HashMap<>();
     private final Set<UUID> infiniteFood = new HashSet<>();
@@ -33,6 +40,7 @@ public final class StateStore {
 
     public void load() {
         vanished.clear();
+        vanishedNames.clear();
         previousGameModes.clear();
         previousInvulnerable.clear();
         infiniteFood.clear();
@@ -43,6 +51,11 @@ public final class StateStore {
         try {
             YamlConfiguration config = YamlConfiguration.loadConfiguration(file);
             readUuidList(config, "vanished", vanished);
+            for (String name : config.getStringList("vanished-names")) {
+                if (!name.isEmpty()) {
+                    vanishedNames.add(name.toLowerCase(Locale.ROOT));
+                }
+            }
             readUuidList(config, "infinite-food", infiniteFood);
 
             ConfigurationSection modes = config.getConfigurationSection("previous-gamemodes");
@@ -77,6 +90,7 @@ public final class StateStore {
             }
             YamlConfiguration config = new YamlConfiguration();
             config.set("vanished", toStringList(vanished));
+            config.set("vanished-names", new ArrayList<>(vanishedNames));
             config.set("infinite-food", toStringList(infiniteFood));
 
             ConfigurationSection modes = config.createSection("previous-gamemodes");
@@ -94,6 +108,10 @@ public final class StateStore {
         return vanished;
     }
 
+    public Set<String> getVanishedNames() {
+        return vanishedNames;
+    }
+
     public Map<UUID, String> getPreviousGameModes() {
         return previousGameModes;
     }
@@ -106,6 +124,27 @@ public final class StateStore {
         return infiniteFood;
     }
 
+    /** Проверяет, должен ли игрок при входе сразу оказаться в vanish. */
+    public boolean shouldVanishOnJoin(Player player) {
+        String name = player.getName().toLowerCase(Locale.ROOT);
+        String uuid = player.getUniqueId().toString();
+
+        if (vanished.contains(player.getUniqueId()) || vanishedNames.contains(name)) {
+            return true;
+        }
+        if (plugin.getConfig().getBoolean("vanish-all-on-join", false)) {
+            return true;
+        }
+        List<String> auto = plugin.getConfig().getStringList("auto-vanish-players");
+        for (String entry : auto) {
+            String normalized = entry.toLowerCase(Locale.ROOT);
+            if (normalized.equals(name) || normalized.equals(uuid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void readUuidList(YamlConfiguration config, String path, Collection<UUID> out) {
         for (String entry : config.getStringList(path)) {
             try {
@@ -116,8 +155,8 @@ public final class StateStore {
         }
     }
 
-    private static java.util.List<String> toStringList(Collection<UUID> uuids) {
-        java.util.List<String> result = new java.util.ArrayList<>(uuids.size());
+    private static List<String> toStringList(Collection<UUID> uuids) {
+        List<String> result = new ArrayList<>(uuids.size());
         for (UUID uuid : uuids) {
             result.add(uuid.toString());
         }

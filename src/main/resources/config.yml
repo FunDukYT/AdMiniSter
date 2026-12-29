@@ -1,0 +1,11 @@
+# Админ-инструменты AdMiniSter
+
+# Скрывать (vanish) ВСЕХ игроков сразу при входе на сервер
+vanish-all-on-join: false
+
+# Список ников или UUID игроков, которые при каждом входе сразу переходят в vanish
+auto-vanish-players: []
+# Пример:
+# auto-vanish-players:
+#   - FunDuk
+#   - 123e4567-e89b-12d3-a456-426614174000

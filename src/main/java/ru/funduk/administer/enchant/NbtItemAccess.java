@@ -7,19 +7,20 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Predicate;
 
 /**
- * Доступ к NBT предмета через рефлексию без жёсткой привязки к NMS-версии и маппингу.
+ * Доступ к NBT предмета через рефлексию без привязки к маппингу NMS.
+ *
+ * Поддерживает как Mojang-имена (Spigot/Paper: CompoundTag, ListTag, Tag),
+ * так и SRG/Forge-имена (Mohist: NBTTagCompound, NBTTagList, NBTBase).
  *
  * Позволяет записывать ПРОИЗВОЛЬНЫЕ идентификаторы зачарований (включая modid:enchant
- * из Forge-модов на Mohist), ПРОИЗВОЛЬНЫЕ уровни до 255, конфликтующие зачарования,
- * а также имя/lore без курсива — минуя ограничения Bukkit ItemMeta.
- *
- * Методы ищутся по сигнатурам, а не по именам; для тега ItemStack
- * используется прямое чтение/запись поля, если методы getTag/setTag недоступны
- * (например, на Mohist с Forge-маппингом).
+ * из Forge-модов), уровни 1..255, конфликтующие зачарования, а также имя/lore
+ * без курсива — минуя ограничения Bukkit ItemMeta.
  */
 public final class NbtItemAccess {
 
@@ -45,8 +46,8 @@ public final class NbtItemAccess {
     private Field itemTagField;
 
     private Class<?> compoundClass;
+    private Class<?> baseTagClass;
     private Class<?> listClass;
-    private Class<?> tagClass;
     private Constructor<?> compoundConstructor;
     private Constructor<?> listConstructor;
 
@@ -127,7 +128,6 @@ public final class NbtItemAccess {
         asBukkitCopy.setAccessible(true);
 
         // asCraftMirror оборачивает NMS-предмет напрямую, НЕ пересобирая ItemMeta.
-        // asBukkitCopy пересобирает ItemMeta и теряет модные зачарования.
         asCraftMirror = findOptionalMethod(craftItemStackClass, m -> m.getName().equals("asCraftMirror")
                 && Modifier.isStatic(m.getModifiers())
                 && m.getParameterCount() == 1
@@ -137,28 +137,42 @@ public final class NbtItemAccess {
             asCraftMirror.setAccessible(true);
         }
 
-        // Класс CompoundTag стабилен на Mojang-mapped сборках (Spigot, Paper, Mohist/Forge).
-        try {
-            compoundClass = Class.forName("net.minecraft.nbt.CompoundTag");
-        } catch (ClassNotFoundException ignored) {
+        // === 1. Класс CompoundTag / NBTTagCompound ===
+        // Ищем по полю тега в ItemStack (самый надёжный способ при любом маппинге),
+        // затем по известным именам классов, затем по методу getTag().
+        for (Field field : allFields(nmsItemClass)) {
+            if (!Modifier.isStatic(field.getModifiers())
+                    && inNbtPackage(field.getType())
+                    && field.getType().getSimpleName().toLowerCase(Locale.ROOT).contains("compound")) {
+                itemTagField = field;
+                itemTagField.setAccessible(true);
+                compoundClass = field.getType();
+                break;
+            }
+        }
+        if (compoundClass == null) {
+            for (String name : new String[]{"net.minecraft.nbt.CompoundTag", "net.minecraft.nbt.NBTTagCompound"}) {
+                try {
+                    compoundClass = Class.forName(name);
+                    break;
+                } catch (ClassNotFoundException ignored) {
+                    // Следующее имя
+                }
+            }
+        }
+        if (compoundClass == null) {
             itemGetTag = findOptionalMethod(nmsItemClass, m -> m.getParameterCount() == 0
-                    && m.getReturnType().getName().endsWith("CompoundTag"));
+                    && inNbtPackage(m.getReturnType())
+                    && m.getReturnType().getSimpleName().toLowerCase(Locale.ROOT).contains("compound"));
             if (itemGetTag == null) {
-                throw new IllegalStateException("CompoundTag class and ItemStack.getTag() not found");
+                throw new IllegalStateException("CompoundTag/NBTTagCompound class not found in "
+                        + nmsItemClass.getName());
             }
             itemGetTag.setAccessible(true);
             compoundClass = itemGetTag.getReturnType();
         }
-        tagClass = null;
-        for (Class<?> iface : compoundClass.getInterfaces()) {
-            if (iface.getSimpleName().equals("Tag")) {
-                tagClass = iface;
-                break;
-            }
-        }
-        if (tagClass == null) {
-            tagClass = compoundClass.getSuperclass();
-        }
+
+        String nbtPackage = compoundClass.getPackage().getName();
 
         itemGetTag = findOptionalMethod(nmsItemClass, m -> !Modifier.isStatic(m.getModifiers())
                 && m.getParameterCount() == 0
@@ -179,14 +193,6 @@ public final class NbtItemAccess {
         if (itemSetTag != null) {
             itemSetTag.setAccessible(true);
         }
-        // Прямое поле tag в ItemStack — запасной путь, если методы переименованы/удалены модом.
-        for (Field field : nmsItemClass.getDeclaredFields()) {
-            if (!Modifier.isStatic(field.getModifiers()) && compoundClass.isAssignableFrom(field.getType())) {
-                itemTagField = field;
-                itemTagField.setAccessible(true);
-                break;
-            }
-        }
         if (itemGetTag == null && itemTagField == null) {
             throw new IllegalStateException("Neither getTag() nor tag field found in " + nmsItemClass.getName());
         }
@@ -194,17 +200,26 @@ public final class NbtItemAccess {
             throw new IllegalStateException("Neither setTag() nor tag field found in " + nmsItemClass.getName());
         }
 
+        // === 2. Базовый тип NBT-тега (Tag / ITag / NBTBase) ===
+        baseTagClass = discoverBaseTagClass(compoundClass);
+        if (baseTagClass == null) {
+            throw new IllegalStateException("Base NBT tag type not found for " + compoundClass.getName());
+        }
+
+        // === 3. Класс списка тегов (ListTag / NBTTagList) ===
+        listClass = discoverListClass(compoundClass, nbtPackage, baseTagClass);
+        if (listClass == null) {
+            throw new IllegalStateException("ListTag/NBTTagList class not found");
+        }
+
         compoundConstructor = compoundClass.getDeclaredConstructor();
         compoundConstructor.setAccessible(true);
-
-        String nbtPackage = compoundClass.getPackage().getName();
-        listClass = Class.forName(nbtPackage + ".ListTag");
         listConstructor = listClass.getDeclaredConstructor();
         listConstructor.setAccessible(true);
 
         compoundGetTag = findMethod("get(String)", compoundClass, m -> m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == String.class
-                && m.getReturnType() == tagClass);
+                && isGenericTagType(m.getReturnType()));
         compoundGetTag.setAccessible(true);
 
         compoundGetCompound = findMethod("getCompound(String)", compoundClass, m -> m.getParameterCount() == 1
@@ -214,14 +229,13 @@ public final class NbtItemAccess {
 
         compoundPutTag = findMethod("put(String, Tag)", compoundClass, m -> m.getParameterCount() == 2
                 && m.getParameterTypes()[0] == String.class
-                && m.getParameterTypes()[1].isAssignableFrom(tagClass)
-                && m.getParameterTypes()[1] != String.class);
+                && isGenericTagType(m.getParameterTypes()[1]));
         compoundPutTag.setAccessible(true);
 
         compoundRemove = findMethod("remove(String)", compoundClass, m -> m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == String.class
-                && (m.getReturnType() == void.class || m.getReturnType().isAssignableFrom(tagClass))
-                && m != compoundGetCompound);
+                && (m.getReturnType() == void.class || isGenericTagType(m.getReturnType()))
+                && m != compoundGetTag);
         compoundRemove.setAccessible(true);
 
         compoundGetString = findMethod("getString(String)", compoundClass, m -> m.getParameterCount() == 1
@@ -274,10 +288,15 @@ public final class NbtItemAccess {
 
         listAdd = findOptionalMethod(listClass, m -> m.getParameterCount() == 2
                 && m.getParameterTypes()[0] == int.class
-                && m.getParameterTypes()[1].isAssignableFrom(tagClass));
+                && isGenericTagType(m.getParameterTypes()[1]));
+        if (listAdd == null) {
+            listAdd = findOptionalMethod(listClass, m -> m.getParameterCount() == 2
+                    && m.getParameterTypes()[0] == int.class
+                    && baseTagClass.isAssignableFrom(m.getParameterTypes()[1]));
+        }
         if (listAdd == null) {
             listAdd = findMethod("add(Tag)", listClass, m -> m.getParameterCount() == 1
-                    && m.getParameterTypes()[0].isAssignableFrom(tagClass));
+                    && baseTagClass.isAssignableFrom(m.getParameterTypes()[0]));
         }
         listAdd.setAccessible(true);
 
@@ -289,6 +308,83 @@ public final class NbtItemAccess {
                 && m.getParameterTypes()[0] == int.class
                 && compoundClass.isAssignableFrom(m.getReturnType()));
         listGetCompound.setAccessible(true);
+    }
+
+    /** Базовый тег: супертип CompoundTag из NBT-пакета (Tag / ITag / NBTBase). */
+    private Class<?> discoverBaseTagClass(Class<?> compound) {
+        List<Class<?>> candidates = new ArrayList<>();
+        candidates.addAll(java.util.Arrays.asList(compound.getInterfaces()));
+        for (Class<?> c = compound.getSuperclass(); c != null && c != Object.class; c = c.getSuperclass()) {
+            candidates.add(c);
+        }
+        // Сначала интерфейсы/суперклассы из .nbt пакета, которые являются супертипами compound
+        for (Class<?> c : candidates) {
+            if (inNbtPackage(c) && c != compound && c.isAssignableFrom(compound)
+                    && c.getSimpleName().toLowerCase(Locale.ROOT).matches(".*(tag|nbtbase)")) {
+                return c;
+            }
+        }
+        // Затем: возвращаемый тип универсального геттера get(String)
+        for (Method method : compound.getMethods()) {
+            if (method.getParameterCount() == 1 && method.getParameterTypes()[0] == String.class
+                    && isGenericTagType(method.getReturnType())) {
+                return method.getReturnType();
+            }
+        }
+        return null;
+    }
+
+    private Class<?> discoverListClass(Class<?> compound, String nbtPackage, Class<?> baseTag) {
+        for (String name : new String[]{"ListTag", "NBTTagList"}) {
+            try {
+                return Class.forName(nbtPackage + "." + name);
+            } catch (ClassNotFoundException ignored) {
+                // Следующее имя
+            }
+        }
+        for (Method method : compound.getMethods()) {
+            Class<?> ret = method.getReturnType();
+            if (method.getParameterCount() == 2
+                    && method.getParameterTypes()[0] == String.class
+                    && method.getParameterTypes()[1] == int.class
+                    && inNbtPackage(ret) && ret != compound && baseTag.isAssignableFrom(ret)) {
+                return ret;
+            }
+        }
+        for (Field field : compound.getDeclaredFields()) {
+            Class<?> type = field.getType();
+            if (inNbtPackage(type) && type != compound && baseTag.isAssignableFrom(type)) {
+                return type;
+            }
+        }
+        return null;
+    }
+
+    private boolean isGenericTagType(Class<?> type) {
+        return type != null
+                && type != Object.class
+                && type != String.class
+                && inNbtPackage(type)
+                && type != compoundClass
+                && type != listClass
+                && type.isAssignableFrom(compoundClass);
+    }
+
+    private static boolean inNbtPackage(Class<?> type) {
+        if (type == null) {
+            return false;
+        }
+        Package pkg = type.getPackage();
+        String name = pkg == null ? "" : pkg.getName();
+        return name.contains(".nbt") || name.endsWith("nbt") || name.equals("nbt");
+    }
+
+    private static Field[] allFields(Class<?> clazz) {
+        List<Field> result = new ArrayList<>();
+        for (Class<?> c = clazz; c != null && c != Object.class; c = c.getSuperclass()) {
+            result.addAll(java.util.Arrays.asList(c.getDeclaredFields()));
+        }
+        return result.toArray(new Field[0]);
     }
 
     public Object toNms(ItemStack item) {
@@ -380,7 +476,7 @@ public final class NbtItemAccess {
         }
     }
 
-    /** Создаёт отдельный StringTag для добавления в ListTag (например, для display.Lore). */
+    /** Создаёт отдельный StringTag для добавления в ListTag (например, display.Lore). */
     public Object newStringTag(String value) {
         Object temp = newCompound();
         putString(temp, "v", value);
@@ -491,7 +587,9 @@ public final class NbtItemAccess {
                 + ", setTag=" + (itemSetTag == null ? "null" : itemSetTag.getName())
                 + ", tagField=" + (itemTagField == null ? "null" : itemTagField.getName())
                 + ", compound=" + (compoundClass == null ? "null" : compoundClass.getName())
+                + ", baseTag=" + (baseTagClass == null ? "null" : baseTagClass.getName())
                 + ", list=" + (listClass == null ? "null" : listClass.getName())
+                + ", get=" + (compoundGetTag == null ? "null" : compoundGetTag.getName())
                 + ", put=" + (compoundPutTag == null ? "null" : compoundPutTag.getName())
                 + ", putString=" + (compoundPutString == null ? "null" : compoundPutString.getName())
                 + ", getList=" + (compoundGetListByType == null ? "null" : compoundGetListByType.getName())

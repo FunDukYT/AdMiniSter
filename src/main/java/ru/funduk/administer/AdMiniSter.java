@@ -44,6 +44,7 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
 
     @Override
     public void onEnable() {
+        saveDefaultConfig();
         state = new StateStore(this);
         state.load();
         tabHider = new TabHideHelper();

@@ -1,6 +1,7 @@
 package ru.funduk.administer;
 
 import org.bukkit.Bukkit;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
@@ -78,12 +79,12 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
             usage("vanish", "/vanish [<ник>]");
             return;
         }
-        Player target = resolve(args[0]);
+        OfflinePlayer target = resolveOffline(args[0]);
         if (target == null) {
             notFound(args[0]);
             return;
         }
-        vanish.toggle(target, initiator);
+        vanish.toggleOffline(target, initiator);
     }
 
     private void handleFeed(CommandSender sender, String[] args, String initiator) {
@@ -266,6 +267,7 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
             return;
         }
         if (args[0].equalsIgnoreCase("reload")) {
+            plugin.reloadConfig();
             plugin.getState().load();
             enchantService.refreshCatalog();
             vanish.resyncAll();
@@ -335,6 +337,21 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
     private Player resolve(String name) {
         Player exact = Bukkit.getPlayerExact(name);
         return exact != null ? exact : Bukkit.getPlayer(name);
+    }
+
+    private OfflinePlayer resolveOffline(String name) {
+        Player online = resolve(name);
+        if (online != null) {
+            return online;
+        }
+        if (name == null || name.isEmpty() || name.length() > 16) {
+            return null;
+        }
+        try {
+            return Bukkit.getOfflinePlayer(name);
+        } catch (Throwable ex) {
+            return null;
+        }
     }
 
     private void notFound(String name) {

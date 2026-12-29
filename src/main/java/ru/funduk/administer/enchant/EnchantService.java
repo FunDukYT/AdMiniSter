@@ -384,23 +384,81 @@ public final class EnchantService {
         ItemStack result = item.clone();
         ItemMeta meta = result.getItemMeta();
         if (meta != null) {
-            if (displayNameOrNull != null) {
-                meta.setDisplayName(displayNameOrNull.isEmpty() ? null : colorize(displayNameOrNull));
-            }
-            if (loreOrNull != null) {
-                if (loreOrNull.isEmpty()) {
-                    meta.setLore(null);
-                } else {
-                    List<String> colored = new ArrayList<>(loreOrNull.size());
-                    for (String line : loreOrNull) {
-                        colored.add(colorize(line));
+            String nameJson = displayNameOrNull == null ? null
+                    : (displayNameOrNull.isEmpty() ? "" : toJsonComponent(displayNameOrNull));
+            List<String> loreJsons = loreOrNull == null ? null
+                    : (loreOrNull.isEmpty() ? Collections.emptyList()
+                    : loreOrNull.stream().map(EnchantService::toJsonComponent).toList());
+            if (!applyAdventureDisplay(meta, nameJson, loreJsons)) {
+                // Последний резерв: обычный legacy-метод (на 1.20.1 может давать курсив)
+                if (displayNameOrNull != null) {
+                    meta.setDisplayName(displayNameOrNull.isEmpty() ? null : colorize(displayNameOrNull));
+                }
+                if (loreOrNull != null) {
+                    if (loreOrNull.isEmpty()) {
+                        meta.setLore(null);
+                    } else {
+                        List<String> colored = new ArrayList<>(loreOrNull.size());
+                        for (String line : loreOrNull) {
+                            colored.add(colorize(line));
+                        }
+                        meta.setLore(colored);
                     }
-                    meta.setLore(colored);
                 }
             }
             result.setItemMeta(meta);
         }
         return replaceEnchantments(result, enchants);
+    }
+
+    /**
+     * Если у сервера есть Adventure API (Paper/Mohist), задаёт имя/lore через
+     * Component с "italic":false из нашего JSON — без курсива даже без NBT-доступа.
+     */
+    private static boolean applyAdventureDisplay(ItemMeta meta, String nameJson, List<String> loreJsons) {
+        if (nameJson == null && loreJsons == null) {
+            return true;
+        }
+        try {
+            Class<?> componentInterface = Class.forName("net.kyori.adventure.text.Component");
+            Class<?> serializerClass = Class.forName("net.kyori.adventure.text.serializer.gson.GsonComponentSerializer");
+            Object serializer = serializerClass.getMethod("gson").invoke(null);
+            Method deserialize = serializerClass.getMethod("deserialize", String.class);
+
+            Method displayMethod = null;
+            Method loreMethod = null;
+            for (Method method : meta.getClass().getMethods()) {
+                if (method.getParameterCount() != 1) {
+                    continue;
+                }
+                if (method.getName().equals("displayName")
+                        && componentInterface.isAssignableFrom(method.getParameterTypes()[0])) {
+                    displayMethod = method;
+                } else if (method.getName().equals("lore")
+                        && List.class.isAssignableFrom(method.getParameterTypes()[0])) {
+                    loreMethod = method;
+                }
+            }
+            if (nameJson != null && displayMethod == null) {
+                return false;
+            }
+            if (loreJsons != null && loreMethod == null) {
+                return false;
+            }
+            if (nameJson != null) {
+                displayMethod.invoke(meta, nameJson.isEmpty() ? null : deserialize.invoke(serializer, nameJson));
+            }
+            if (loreJsons != null) {
+                List<Object> components = new ArrayList<>(loreJsons.size());
+                for (String json : loreJsons) {
+                    components.add(deserialize.invoke(serializer, json));
+                }
+                loreMethod.invoke(meta, components);
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /** Преобразует текст с &-кодами в JSON text-компонент Minecraft с italic=false по умолчанию. */
