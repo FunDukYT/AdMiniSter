@@ -286,22 +286,33 @@ public final class NbtItemAccess {
         listSize = findMethod("size()", listClass, m -> m.getParameterCount() == 0 && m.getReturnType() == int.class);
         listSize.setAccessible(true);
 
+        // У ListTag есть и add(int, Tag), и set(int, Tag) с одинаковыми параметрами.
+        // add возвращает void/boolean, set возвращает сам Tag — отсекаем set по return type.
         listAdd = findOptionalMethod(listClass, m -> m.getParameterCount() == 2
                 && m.getParameterTypes()[0] == int.class
-                && isGenericTagType(m.getParameterTypes()[1]));
+                && isGenericTagType(m.getParameterTypes()[1])
+                && (m.getReturnType() == void.class || m.getReturnType() == boolean.class));
         if (listAdd == null) {
             listAdd = findOptionalMethod(listClass, m -> m.getParameterCount() == 2
                     && m.getParameterTypes()[0] == int.class
-                    && baseTagClass.isAssignableFrom(m.getParameterTypes()[1]));
+                    && baseTagClass.isAssignableFrom(m.getParameterTypes()[1])
+                    && (m.getReturnType() == void.class || m.getReturnType() == boolean.class));
         }
         if (listAdd == null) {
             listAdd = findMethod("add(Tag)", listClass, m -> m.getParameterCount() == 1
-                    && baseTagClass.isAssignableFrom(m.getParameterTypes()[0]));
+                    && baseTagClass.isAssignableFrom(m.getParameterTypes()[0])
+                    && (m.getReturnType() == void.class || m.getReturnType() == boolean.class));
         }
         listAdd.setAccessible(true);
 
-        listRemove = findMethod("remove(int)", listClass, m -> m.getParameterCount() == 1
+        listRemove = findOptionalMethod(listClass, m -> m.getName().contains("remove")
+                && m.getParameterCount() == 1
                 && m.getParameterTypes()[0] == int.class);
+        if (listRemove == null) {
+            listRemove = findMethod("remove(int)", listClass, m -> m.getParameterCount() == 1
+                    && m.getParameterTypes()[0] == int.class
+                    && (m.getReturnType() == void.class || isGenericTagType(m.getReturnType())));
+        }
         listRemove.setAccessible(true);
 
         listGetCompound = findMethod("getCompound(int)", listClass, m -> m.getParameterCount() == 1
