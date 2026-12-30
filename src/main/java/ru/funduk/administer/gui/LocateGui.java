@@ -31,7 +31,8 @@ import java.util.function.Consumer;
  */
 public final class LocateGui {
 
-    private static final int PER_PAGE = 45;
+    private static final int PER_PAGE = 36;
+    private static final int ENTRIES_START = 9;
     private static final String TITLE = ChatColor.DARK_AQUA + "AdMiniSter" + ChatColor.GRAY + " | Locate";
 
     private final Plugin plugin;
@@ -101,6 +102,15 @@ public final class LocateGui {
 
     private void handleCatalog(Session session, int slot) {
         switch (slot) {
+            case 0, 49 -> {
+                session.kind = session.kind == Kind.BIOME ? Kind.STRUCTURE : Kind.BIOME;
+                session.page = 0;
+                reopen(session);
+            }
+            case 4 -> {
+                session.xaero = !session.xaero;
+                reopen(session);
+            }
             case 45 -> {
                 if (session.page > 0) {
                     session.page--;
@@ -114,17 +124,9 @@ public final class LocateGui {
                 session.upper = false;
                 reopen(session);
             }
-            case 47 -> {
-                session.kind = session.kind == Kind.BIOME ? Kind.STRUCTURE : Kind.BIOME;
-                session.page = 0;
-                reopen(session);
-            }
+            case 47 -> reopen(session);
             case 48 -> {
                 locateService.refreshCatalog();
-                reopen(session);
-            }
-            case 49 -> {
-                session.xaero = !session.xaero;
                 reopen(session);
             }
             case 52 -> {
@@ -138,12 +140,16 @@ public final class LocateGui {
                 }
                 reopen(session);
             }
+            case 8 -> {
+                sessions.remove(session.viewer.getUniqueId());
+                backToMain.accept(session.viewer);
+            }
             default -> {
-                if (slot < 0 || slot >= PER_PAGE) {
+                if (slot < ENTRIES_START || slot >= ENTRIES_START + PER_PAGE) {
                     return;
                 }
                 List<Map.Entry<String, String>> entries = filtered(session);
-                int index = session.page * PER_PAGE + slot;
+                int index = session.page * PER_PAGE + (slot - ENTRIES_START);
                 if (index >= entries.size()) {
                     return;
                 }
@@ -274,17 +280,18 @@ public final class LocateGui {
                 break;
             }
             Map.Entry<String, String> entry = entries.get(index);
-            inv.setItem(i, button(Material.MAP, "&a" + entry.getValue(),
+            inv.setItem(ENTRIES_START + i, button(Material.MAP, "&a" + entry.getValue(),
                     "&8" + entry.getKey(), "&7ЛКМ: найти" + (session.xaero ? " и отправить в Xaero" : "")));
         }
         int maxPage = Math.max(0, (entries.size() - 1) / PER_PAGE);
         inv.setItem(0, button(session.kind == Kind.BIOME ? Material.GRASS_BLOCK : Material.OBSIDIAN,
-                "&6Категория: " + (session.kind == Kind.BIOME ? "Биомы" : "Структуры"),
-                "&7Нажмите, чтобы переключить"));
+                "&6Категория: " + (session.kind == Kind.BIOME ? "&aБиомы" : "&bСтруктуры"),
+                "&7ЛКМ: переключить"));
         inv.setItem(2, button(Material.COMPASS, "&eПоиск",
                 "&7Фильтр: " + (session.search == null ? "&8нет" : session.search)));
         inv.setItem(4, button(Material.MAP, "&bXaero waypoint: " + (session.xaero ? "&aВКЛ" : "&cВЫКЛ"),
                 "&7Автоматически отправлять точку в Xaero"));
+        inv.setItem(8, button(Material.BARRIER, "&cГлавное меню"));
         inv.setItem(45, button(Material.ARROW, "&aПредыдущая страница"));
         inv.setItem(46, button(Material.COMPASS, "&eПоиск"));
         inv.setItem(47, button(Material.PAPER, "&fСтраница " + (session.page + 1) + " / " + (maxPage + 1)

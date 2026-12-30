@@ -100,6 +100,7 @@ public final class AdminGui {
                 case HEAL -> handleHeal(session, slot);
                 case NUMPAD -> handleNumpad(session, slot);
                 case NAME -> handleName(session, slot);
+                case PLAYER_PICK -> handlePlayerPick(session, slot);
             }
         } catch (Throwable ex) {
             ConsoleReporter.error(plugin, "[GUI] Ошибка обработки клика игрока " + viewer.getName()
@@ -119,7 +120,11 @@ public final class AdminGui {
     private void handleMain(Session session, int slot) {
         Player viewer = session.viewer;
         switch (slot) {
-            case 11 -> vanish.toggle(viewer, viewer.getName());
+            case 11 -> {
+                vanish.toggle(viewer, viewer.getName());
+                viewer.updateInventory();
+                reopen(session);
+            }
             case 13 -> {
                 session.screen = Screen.FEED;
                 reopen(session);
@@ -185,15 +190,48 @@ public final class AdminGui {
         }
     }
 
+    private Player resolveTarget(Session session) {
+        if (session.targetName == null) {
+            return session.viewer;
+        }
+        Player target = Bukkit.getPlayerExact(session.targetName);
+        if (target == null) {
+            ConsoleReporter.error(plugin, "[GUI] Игрок не в сети: " + session.targetName);
+            return null;
+        }
+        return target;
+    }
+
     private void handleFeed(Session session, int slot) {
         Player viewer = session.viewer;
+        Player target = resolveTarget(session);
         switch (slot) {
-            case 10 -> food.feed(viewer, 0, false, viewer.getName());
-            case 12 -> food.feed(viewer, 5, false, viewer.getName());
-            case 14 -> food.feed(viewer, 10, false, viewer.getName());
-            case 16 -> food.feed(viewer, 15, false, viewer.getName());
-            case 19 -> food.feed(viewer, 20, false, viewer.getName());
-            case 21 -> food.feed(viewer, 20, !food.isInfinite(viewer.getUniqueId()), viewer.getName());
+            case 10 -> {
+                if (target != null) food.feed(target, 0, false, viewer.getName());
+            }
+            case 12 -> {
+                if (target != null) food.feed(target, 5, false, viewer.getName());
+            }
+            case 14 -> {
+                if (target != null) food.feed(target, 10, false, viewer.getName());
+            }
+            case 16 -> {
+                if (target != null) food.feed(target, 15, false, viewer.getName());
+            }
+            case 19 -> {
+                if (target != null) food.feed(target, 20, false, viewer.getName());
+            }
+            case 21 -> {
+                if (target != null) {
+                    food.feed(target, 20, !food.isInfinite(target.getUniqueId()), viewer.getName());
+                }
+            }
+            case 22 -> {
+                session.pickReturn = Screen.FEED;
+                session.screen = Screen.PLAYER_PICK;
+                reopen(session);
+                return;
+            }
             case 24 -> {
                 session.numericMode = NumericMode.FEED;
                 session.numberBuffer.setLength(0);
@@ -210,21 +248,38 @@ public final class AdminGui {
                 return;
             }
         }
-        viewer.updateInventory();
+        if (target != null) {
+            target.updateInventory();
+        }
         reopen(session);
     }
 
     private void handleHeal(Session session, int slot) {
         Player viewer = session.viewer;
+        Player target = resolveTarget(session);
         switch (slot) {
-            case 10 -> health.heal(viewer, 5D, viewer.getName());
-            case 12 -> health.heal(viewer, 10D, viewer.getName());
-            case 14 -> health.heal(viewer, 15D, viewer.getName());
-            case 16 -> health.heal(viewer, null, viewer.getName());
+            case 10 -> {
+                if (target != null) health.heal(target, 5D, viewer.getName());
+            }
+            case 12 -> {
+                if (target != null) health.heal(target, 10D, viewer.getName());
+            }
+            case 14 -> {
+                if (target != null) health.heal(target, 15D, viewer.getName());
+            }
+            case 16 -> {
+                if (target != null) health.heal(target, null, viewer.getName());
+            }
             case 21 -> {
                 session.numericMode = NumericMode.HEAL;
                 session.numberBuffer.setLength(0);
                 session.screen = Screen.NUMPAD;
+                reopen(session);
+                return;
+            }
+            case 22 -> {
+                session.pickReturn = Screen.HEAL;
+                session.screen = Screen.PLAYER_PICK;
                 reopen(session);
                 return;
             }
@@ -237,7 +292,9 @@ public final class AdminGui {
                 return;
             }
         }
-        viewer.updateInventory();
+        if (target != null) {
+            target.updateInventory();
+        }
         reopen(session);
     }
 
@@ -270,13 +327,16 @@ public final class AdminGui {
             case 49 -> {
                 try {
                     double value = Double.parseDouble(session.numberBuffer.toString());
-                    if (session.numericMode == NumericMode.FEED) {
-                        food.feed(session.viewer, (int) Math.round(value), false, session.viewer.getName());
-                    } else {
-                        health.heal(session.viewer, value, session.viewer.getName());
+                    Player target = resolveTarget(session);
+                    if (target != null) {
+                        if (session.numericMode == NumericMode.FEED) {
+                            food.feed(target, (int) Math.round(value), false, session.viewer.getName());
+                        } else {
+                            health.heal(target, value, session.viewer.getName());
+                        }
+                        target.updateInventory();
                     }
-                    session.viewer.updateInventory();
-                    session.screen = Screen.MAIN;
+                    session.screen = session.numericMode == NumericMode.FEED ? Screen.FEED : Screen.HEAL;
                     reopen(session);
                 } catch (NumberFormatException ex) {
                     ConsoleReporter.error(plugin, "[GUI] Ожидалось число, получено: " + session.numberBuffer);
@@ -304,7 +364,8 @@ public final class AdminGui {
         }
         switch (slot) {
             case 45, 53 -> {
-                session.screen = Screen.VANISH_LIST;
+                session.screen = session.nameReturn == Screen.PLAYER_PICK
+                        ? session.pickReturn : Screen.VANISH_LIST;
                 reopen(session);
             }
             case 46 -> {
@@ -328,14 +389,60 @@ public final class AdminGui {
             case 52 -> {
                 String name = session.nameBuffer.toString().trim();
                 if (!name.isEmpty()) {
-                    OfflinePlayer target = Bukkit.getOfflinePlayer(name);
-                    vanish.toggleOffline(target, session.viewer.getName());
+                    if (session.nameReturn == Screen.PLAYER_PICK) {
+                        session.targetName = name;
+                        session.screen = session.pickReturn;
+                    } else {
+                        OfflinePlayer target = Bukkit.getOfflinePlayer(name);
+                        vanish.toggleOffline(target, session.viewer.getName());
+                        session.screen = Screen.VANISH_LIST;
+                    }
+                } else {
+                    session.screen = session.nameReturn == Screen.PLAYER_PICK
+                            ? session.pickReturn : Screen.VANISH_LIST;
                 }
-                session.screen = Screen.VANISH_LIST;
                 reopen(session);
             }
             default -> {
                 // Игнорируем
+            }
+        }
+    }
+
+    private void handlePlayerPick(Session session, int slot) {
+        if (slot == 45) {
+            session.screen = session.pickReturn;
+            reopen(session);
+            return;
+        }
+        if (slot == 47) {
+            session.nameReturn = Screen.PLAYER_PICK;
+            session.nameBuffer.setLength(0);
+            session.screen = Screen.NAME;
+            reopen(session);
+            return;
+        }
+        if (slot == 49) {
+            session.targetName = null;
+            session.screen = session.pickReturn;
+            reopen(session);
+            return;
+        }
+        if (slot == 53) {
+            if (session.page > 0) {
+                session.page--;
+            }
+            reopen(session);
+            return;
+        }
+        if (slot >= 0 && slot < 45) {
+            List<Player> players = new ArrayList<>(Bukkit.getOnlinePlayers());
+            players.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+            int index = session.page * 45 + slot;
+            if (index < players.size()) {
+                session.targetName = players.get(index).getName();
+                session.screen = session.pickReturn;
+                reopen(session);
             }
         }
     }
@@ -366,6 +473,7 @@ public final class AdminGui {
             case HEAL -> buildHeal(session, inv);
             case NUMPAD -> buildNumpad(session, inv);
             case NAME -> buildName(session, inv);
+            case PLAYER_PICK -> buildPlayerPick(session, inv);
         }
         return inv;
     }
@@ -413,26 +521,50 @@ public final class AdminGui {
     }
 
     private void buildFeed(Session session, Inventory inv) {
-        Player viewer = session.viewer;
+        Player target = resolveTarget(session);
         inv.setItem(10, button(Material.ROTTEN_FLESH, "&cГолод 0"));
         inv.setItem(12, button(Material.BREAD, "&eГолод 5"));
         inv.setItem(14, button(Material.COOKED_BEEF, "&eГолод 10"));
         inv.setItem(16, button(Material.GOLDEN_CARROT, "&eГолод 15"));
         inv.setItem(19, button(Material.COOKED_CHICKEN, "&aГолод 20"));
         inv.setItem(21, button(Material.DIAMOND, "&bБесконечный голод: "
-                + (food.isInfinite(viewer.getUniqueId()) ? "&aВКЛ" : "&cВЫКЛ"),
+                + (target != null && food.isInfinite(target.getUniqueId()) ? "&aВКЛ" : "&cВЫКЛ"),
                 "&7Убирается установкой числа"));
+        inv.setItem(22, button(Material.PLAYER_HEAD, "&fИгрок: " + targetLabel(session),
+                "&7ЛКМ: выбрать игрока"));
         inv.setItem(24, button(Material.ANVIL, "&fСвоё число (0-20)", "&7Клавиатура в GUI"));
         inv.setItem(40, button(Material.BARRIER, "&cГлавное меню"));
     }
 
     private void buildHeal(Session session, Inventory inv) {
+        Player target = resolveTarget(session);
         inv.setItem(10, button(Material.APPLE, "&eЗдоровье 5"));
         inv.setItem(12, button(Material.GOLDEN_APPLE, "&eЗдоровье 10"));
         inv.setItem(14, button(Material.GOLDEN_APPLE, "&eЗдоровье 15"));
         inv.setItem(16, button(Material.ENCHANTED_GOLDEN_APPLE, "&aПолное лечение"));
         inv.setItem(21, button(Material.ANVIL, "&fСвоё количество", "&7Полу сердечки, клавиатура в GUI"));
+        inv.setItem(22, button(Material.PLAYER_HEAD, "&fИгрок: " + targetLabel(session),
+                "&7ЛКМ: выбрать игрока"));
         inv.setItem(40, button(Material.BARRIER, "&cГлавное меню"));
+    }
+
+    private String targetLabel(Session session) {
+        return session.targetName == null ? "&aсебе" : session.targetName;
+    }
+
+    private void buildPlayerPick(Session session, Inventory inv) {
+        List<Player> players = new ArrayList<>(Bukkit.getOnlinePlayers());
+        players.sort((a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        int start = session.page * 45;
+        for (int i = 0; i < 45 && start + i < players.size(); i++) {
+            Player player = players.get(start + i);
+            inv.setItem(i, button(Material.PLAYER_HEAD, "&f" + player.getName(),
+                    "&7ЛКМ: выбрать для " + (session.pickReturn == Screen.FEED ? "feed" : "heal")));
+        }
+        inv.setItem(45, button(Material.BARRIER, "&cНазад"));
+        inv.setItem(47, button(Material.NAME_TAG, "&eОффлайн-игрок по нику"));
+        inv.setItem(49, button(Material.PLAYER_HEAD, "&aСбросить (себе)"));
+        inv.setItem(53, button(Material.ARROW, "&aСледующая страница"));
     }
 
     private void buildNumpad(Session session, Inventory inv) {
@@ -504,7 +636,7 @@ public final class AdminGui {
         return item;
     }
 
-    private enum Screen { MAIN, VANISH_LIST, FEED, HEAL, NUMPAD, NAME }
+    private enum Screen { MAIN, VANISH_LIST, FEED, HEAL, NUMPAD, NAME, PLAYER_PICK }
     private enum NumericMode { FEED, HEAL }
 
     private static final class Session {
@@ -512,6 +644,9 @@ public final class AdminGui {
         Screen screen = Screen.MAIN;
         NumericMode numericMode = NumericMode.FEED;
         int page = 0;
+        String targetName;
+        Screen pickReturn = Screen.FEED;
+        Screen nameReturn = Screen.VANISH_LIST;
         int layout = 0;
         boolean upper = false;
         final StringBuilder numberBuffer = new StringBuilder();

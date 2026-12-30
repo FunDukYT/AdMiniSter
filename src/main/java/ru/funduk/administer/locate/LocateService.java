@@ -91,8 +91,74 @@ public final class LocateService {
             // Реестр Bukkit недоступен
         }
 
+        // Динамические реестры мира (datapack + Forge-моды на Mohist):
+        // BuiltInRegistries не содержит BIOME / CONFIGURED_STRUCTURE в 1.20.1.
+        discoverWorldRegistries(foundBiomes, foundStructures);
+
         this.biomes = foundBiomes;
         this.structures = foundStructures;
+    }
+
+    /** Достаёт биомы и структуры из реального реестра мира (включая модные). */
+    private static void discoverWorldRegistries(Map<String, String> biomes, Map<String, String> structures) {
+        try {
+            java.util.List<org.bukkit.World> worlds = new ArrayList<>(Bukkit.getWorlds());
+            if (worlds.isEmpty()) {
+                return;
+            }
+            Object bukkitWorld = worlds.get(0);
+            Object serverLevel = bukkitWorld.getClass().getMethod("getHandle").invoke(bukkitWorld);
+            Object registryAccess = serverLevel.getClass().getMethod("registryAccess").invoke(serverLevel);
+            Class<?> registries = Class.forName("net.minecraft.core.registries.Registries");
+            Class<?> registryKeyClass = Class.forName("net.minecraft.core.RegistryKey");
+
+            for (Field field : registries.getFields()) {
+                if (!Modifier.isStatic(field.getModifiers()) || !registryKeyClass.isAssignableFrom(field.getType())) {
+                    continue;
+                }
+                String fieldName = field.getName().toUpperCase(Locale.ROOT);
+                boolean isBiome = fieldName.contains("BIOME");
+                boolean isStructure = fieldName.contains("STRUCTURE");
+                if (!isBiome && !isStructure) {
+                    continue;
+                }
+                Object key = field.get(null);
+                Object registry = null;
+                for (Method method : registryAccess.getClass().getMethods()) {
+                    if (method.getParameterCount() == 1
+                            && method.getParameterTypes()[0].isAssignableFrom(registryKeyClass)
+                            && (method.getName().equals("registryOrThrow")
+                            || method.getReturnType().getName().endsWith("Registry"))) {
+                        try {
+                            Object value = method.invoke(registryAccess, key);
+                            if (value != null && !value.getClass().getSimpleName().equals("Optional")) {
+                                registry = value;
+                                break;
+                            }
+                            if (value instanceof java.util.Optional<?> opt && opt.isPresent()) {
+                                registry = opt.get();
+                                break;
+                            }
+                        } catch (Throwable ignored) {
+                            // Неподходящий ключ реестра
+                        }
+                    }
+                }
+                if (registry == null) {
+                    continue;
+                }
+                for (String k : readRegistryKeys(registry)) {
+                    if (isBiome) {
+                        biomes.put(k, pretty(k));
+                    }
+                    if (isStructure) {
+                        structures.put(k, pretty(k));
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+            // Динамические реестры недоступны — используем стандартные
+        }
     }
 
     private static Map<String, Set<String>> discoverRegistries() {
