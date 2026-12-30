@@ -20,6 +20,9 @@ import org.bukkit.plugin.java.JavaPlugin;
 import ru.funduk.administer.enchant.EnchantGui;
 import ru.funduk.administer.enchant.EnchantService;
 import ru.funduk.administer.enchant.NbtItemAccess;
+import ru.funduk.administer.gui.AdminGui;
+import ru.funduk.administer.gui.LocateGui;
+import ru.funduk.administer.locate.LocateService;
 
 import java.util.Set;
 import java.util.UUID;
@@ -38,6 +41,9 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
     private HealthManager health;
     private EnchantService enchantService;
     private EnchantGui gui;
+    private LocateService locateService;
+    private LocateGui locateGui;
+    private AdminGui adminGui;
     private CommandHandler commands;
     private int foodTaskId = -1;
     private int tabTaskId = -1;
@@ -53,13 +59,18 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
         health = new HealthManager(this);
         enchantService = new EnchantService(new NbtItemAccess());
         gui = new EnchantGui(this, enchantService);
-        commands = new CommandHandler(this, vanish, food, health, enchantService, gui);
+        locateService = new LocateService(this);
+        locateGui = new LocateGui(this, locateService, player -> adminGui.open(player));
+        adminGui = new AdminGui(this, vanish, food, health, gui, locateGui, locateService, this::reload);
+        commands = new CommandHandler(this, vanish, food, health, enchantService, gui,
+                adminGui, locateGui, locateService);
 
         register("vanish", commands, commands);
         register("feed", commands, commands);
         register("heal", commands, commands);
         register("enchant", commands, commands);
         register("administer", commands, commands);
+        register("alocate", commands, commands);
 
         Bukkit.getPluginManager().registerEvents(this, this);
         vanish.resyncAll();
@@ -89,6 +100,12 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
         if (gui != null) {
             gui.closeAll();
         }
+        if (adminGui != null) {
+            adminGui.closeAll();
+        }
+        if (locateGui != null) {
+            locateGui.closeAll();
+        }
         if (state != null) {
             state.save();
         }
@@ -116,6 +133,18 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
 
     public EnchantService getEnchantService() {
         return enchantService;
+    }
+
+    public void reload() {
+        reloadConfig();
+        state.load();
+        enchantService.refreshCatalog();
+        locateService.refreshCatalog();
+        vanish.resyncAll();
+        ConsoleReporter.success(this, "[reload] Конфиг и состояние загружены, каталоги обновлены"
+                + " (зачарований: " + enchantService.getCatalog().size()
+                + ", биомов: " + locateService.getBiomes().size()
+                + ", структур: " + locateService.getStructures().size() + ")");
     }
 
     private void resendTabRemoval() {
@@ -155,7 +184,8 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
     public void onChat(AsyncPlayerChatEvent event) {
         Player player = event.getPlayer();
         // Скрытый игрок не должен светить в чате; исключение — диалог ввода GUI.
-        if (vanish.isVanished(player) && !gui.isGuiOpen(player)) {
+        if (vanish.isVanished(player) && !gui.isGuiOpen(player)
+                && !adminGui.isOpen(player) && !locateGui.isOpen(player)) {
             event.setCancelled(true);
         }
     }
@@ -195,11 +225,20 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onGuiClick(InventoryClickEvent event) {
-        gui.onClick(event);
+        Object holder = event.getInventory().getHolder();
+        if (holder instanceof EnchantGui.Holder) {
+            gui.onClick(event);
+        } else if (holder instanceof AdminGui.Holder) {
+            adminGui.onClick(event);
+        } else if (holder instanceof LocateGui.Holder) {
+            locateGui.onClick(event);
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onGuiClose(InventoryCloseEvent event) {
         gui.onClose(event);
+        adminGui.onClose(event);
+        locateGui.onClose(event);
     }
 }

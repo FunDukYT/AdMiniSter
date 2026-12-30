@@ -29,9 +29,16 @@ commands:
     permission: administer.enchant
     permission-message: ""
   administer:
-    description: "Управление плагином (перезагрузка, статус)"
+    description: "Главное GUI и управление плагином"
     usage: "/administer [reload|status|selftest]"
+    aliases: [am, adm]
     permission: administer.reload
+    permission-message: ""
+  alocate:
+    description: "GUI поиска всех биомов и структур (включая моды) с отправкой точки в Xaero"
+    usage: "/alocate [<biome|structure> <ключ> [ник]]"
+    aliases: [amlocate, aml]
+    permission: administer.alocate
     permission-message: ""
 
 permissions:
@@ -44,6 +51,7 @@ permissions:
       administer.heal: true
       administer.enchant: true
       administer.reload: true
+      administer.alocate: true
   administer.vanish:
     description: "Использование /vanish"
     default: op
@@ -58,4 +66,7 @@ permissions:
     default: op
   administer.reload:
     description: "Использование /administer"
+    default: op
+  administer.alocate:
+    description: "Использование /alocate и GUI locate"
     default: op

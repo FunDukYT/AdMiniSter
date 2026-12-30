@@ -763,7 +763,7 @@ public final class EnchantGui {
         }
     }
 
-    private static final class Holder implements InventoryHolder {
+    public static final class Holder implements InventoryHolder {
         final Session session;
 
         Holder(Session session) {

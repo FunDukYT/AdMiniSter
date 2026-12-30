@@ -10,6 +10,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import ru.funduk.administer.enchant.EnchantGui;
 import ru.funduk.administer.enchant.EnchantService;
+import ru.funduk.administer.gui.AdminGui;
+import ru.funduk.administer.gui.LocateGui;
+import ru.funduk.administer.locate.LocateService;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -29,15 +32,22 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
     private final HealthManager health;
     private final EnchantService enchantService;
     private final EnchantGui gui;
+    private final AdminGui adminGui;
+    private final LocateGui locateGui;
+    private final LocateService locateService;
 
     public CommandHandler(AdMiniSter plugin, VanishManager vanish, FoodManager food,
-                          HealthManager health, EnchantService enchantService, EnchantGui gui) {
+                          HealthManager health, EnchantService enchantService, EnchantGui gui,
+                          AdminGui adminGui, LocateGui locateGui, LocateService locateService) {
         this.plugin = plugin;
         this.vanish = vanish;
         this.food = food;
         this.health = health;
         this.enchantService = enchantService;
         this.gui = gui;
+        this.adminGui = adminGui;
+        this.locateGui = locateGui;
+        this.locateService = locateService;
     }
 
     @Override
@@ -55,7 +65,8 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
             case "feed" -> handleFeed(sender, args, initiator);
             case "heal" -> handleHeal(sender, args, initiator);
             case "enchant" -> handleEnchant(sender, args, initiator);
-            case "administer" -> handleAdminister(args);
+            case "administer" -> handleAdminister(sender, args, initiator);
+            case "alocate" -> handleAlocate(sender, args, initiator);
             default -> ConsoleReporter.error(plugin, "[команда] Неизвестная команда: " + name);
         }
         return true;
@@ -253,12 +264,19 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
         target.getInventory().setItemInMainHand(updated);
     }
 
-    private void handleAdminister(String[] args) {
+    private void handleAdminister(CommandSender sender, String[] args, String initiator) {
+        if (args.length == 0 && sender instanceof Player player) {
+            adminGui.open(player);
+            ConsoleReporter.info(plugin, "[GUI] Игрок " + player.getName() + " открыл главное меню AdMiniSter");
+            return;
+        }
         if (args.length == 0 || args[0].equalsIgnoreCase("status")) {
             ConsoleReporter.info(plugin, "[status] AdMiniSter v" + plugin.getDescription().getVersion()
                     + " | скрытых: " + vanish.vanishedCount()
                     + " | бесконечный голод: " + food.infiniteCount()
-                    + " | каталог зачарований: " + enchantService.getCatalog().size()
+                    + " | зачарований: " + enchantService.getCatalog().size()
+                    + " | биомов: " + locateService.getBiomes().size()
+                    + " | структур: " + locateService.getStructures().size()
                     + " | NBT: " + (enchantService.getNbt().isAvailable() ? "доступен" : "НЕДОСТУПЕН")
                     + " | PlayerInfoRemove: " + (plugin.getTabHider().isAvailable() ? "доступен" : "не используется"));
             if (!enchantService.getNbt().isAvailable()) {
@@ -268,12 +286,7 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
             return;
         }
         if (args[0].equalsIgnoreCase("reload")) {
-            plugin.reloadConfig();
-            plugin.getState().load();
-            enchantService.refreshCatalog();
-            vanish.resyncAll();
-            ConsoleReporter.success(plugin, "[reload] Состояние загружено, каталог зачарований обновлён ("
-                    + enchantService.getCatalog().size() + "), скрытие восстановлено");
+            plugin.reload();
             return;
         }
         if (args[0].equalsIgnoreCase("selftest")) {
@@ -281,6 +294,29 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
             return;
         }
         usage("administer", "/administer [reload|status|selftest]");
+    }
+
+    private void handleAlocate(CommandSender sender, String[] args, String initiator) {
+        if (args.length == 0) {
+            if (sender instanceof Player player) {
+                locateGui.open(player);
+                ConsoleReporter.info(plugin, "[GUI-Locate] Игрок " + player.getName()
+                        + " открыл каталог биомов/структур (инициатор: " + initiator + ")");
+            } else {
+                ConsoleReporter.error(plugin, "[alocate] Консоль: /alocate <biome|structure> <ключ> [ник]");
+            }
+            return;
+        }
+        if (args.length < 2 || args.length > 3) {
+            ConsoleReporter.error(plugin, "[использование] /alocate [<биом|structure> <ключ> [ник]]");
+            return;
+        }
+        String kind = args[0].toLowerCase(Locale.ROOT);
+        if (!kind.equals("biome") && !kind.equals("structure")) {
+            ConsoleReporter.error(plugin, "[alocate] Укажите тип: biome или structure");
+            return;
+        }
+        locateService.locateFromConsole(kind, args[1], args.length == 3 ? args[2] : null);
     }
 
     private void runSelfTest() {
@@ -312,7 +348,10 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
         }
         if (args.length == 1) {
             if (name.equals("administer")) {
-                return filter(List.of("reload", "status"), args[0]);
+                return filter(List.of("reload", "status", "selftest"), args[0]);
+            }
+            if (name.equals("alocate")) {
+                return filter(List.of("biome", "structure"), args[0]);
             }
             return filter(players, args[0]);
         }
@@ -338,6 +377,15 @@ public final class CommandHandler implements org.bukkit.command.CommandExecutor,
                 }
                 return filter(options, args[1]);
             }
+        }
+        if (args.length == 2 && name.equals("alocate")) {
+            List<String> keys = args[0].equalsIgnoreCase("biome")
+                    ? new ArrayList<>(locateService.getBiomes().keySet())
+                    : new ArrayList<>(locateService.getStructures().keySet());
+            return filter(keys, args[1]);
+        }
+        if (args.length == 3 && name.equals("alocate")) {
+            return filter(players, args[2]);
         }
         if (args.length == 3 && name.equals("enchant")) {
             return filter(List.of("1", "5", "10", "50", "100", "127", "255", "0"), args[2]);
