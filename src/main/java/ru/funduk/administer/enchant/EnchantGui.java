@@ -101,7 +101,8 @@ public final class EnchantGui {
     public void onClose(InventoryCloseEvent event) {
         if (event.getPlayer() instanceof Player player) {
             Session session = sessions.get(player.getUniqueId());
-            if (session != null && !session.reopening) {
+            if (session != null && !session.reopening
+                    && (session.currentInventory == null || event.getInventory() == session.currentInventory)) {
                 sessions.remove(player.getUniqueId());
             }
         }
@@ -478,7 +479,9 @@ public final class EnchantGui {
         }
         session.reopening = true;
         try {
-            session.viewer.openInventory(build(session));
+            Inventory inventory = build(session);
+            session.currentInventory = inventory;
+            session.viewer.openInventory(inventory);
         } finally {
             session.reopening = false;
         }
@@ -755,6 +758,7 @@ public final class EnchantGui {
         final StringBuilder textBuffer = new StringBuilder();
         final StringBuilder keypadBuffer = new StringBuilder();
         final Map<Integer, String> keyChars = new HashMap<>();
+        Inventory currentInventory;
         boolean reopening;
 
         Session(Player viewer, Player target) {

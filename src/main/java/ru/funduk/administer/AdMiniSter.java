@@ -223,7 +223,9 @@ public final class AdMiniSter extends JavaPlugin implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    // При vanish себя игрок переходит в SPECTATOR, и некоторые ядра отменяют клики
+    // spectators до наших обработчиков — поэтому ignoreCancelled=false.
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = false)
     public void onGuiClick(InventoryClickEvent event) {
         Object holder = event.getInventory().getHolder();
         if (holder instanceof EnchantGui.Holder) {

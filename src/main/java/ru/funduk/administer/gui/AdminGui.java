@@ -111,7 +111,8 @@ public final class AdminGui {
     public void onClose(InventoryCloseEvent event) {
         if (event.getPlayer() instanceof Player player) {
             Session session = sessions.get(player.getUniqueId());
-            if (session != null && !session.reopening) {
+            if (session != null && !session.reopening
+                    && (session.currentInventory == null || event.getInventory() == session.currentInventory)) {
                 sessions.remove(player.getUniqueId());
             }
         }
@@ -124,6 +125,13 @@ public final class AdminGui {
                 vanish.toggle(viewer, viewer.getName());
                 viewer.updateInventory();
                 reopen(session);
+                // Смена GameMode на SPECTATOR на Mohist может закрыть инвентарь
+                // уже после переоткрытия — восстанавливаем меню на следующем тике.
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (viewer.isOnline() && sessions.containsKey(viewer.getUniqueId())) {
+                        reopen(session);
+                    }
+                });
             }
             case 13 -> {
                 session.screen = Screen.FEED;
@@ -454,7 +462,9 @@ public final class AdminGui {
         }
         session.reopening = true;
         try {
-            session.viewer.openInventory(build(session));
+            Inventory inventory = build(session);
+            session.currentInventory = inventory;
+            session.viewer.openInventory(inventory);
         } finally {
             session.reopening = false;
         }
@@ -652,6 +662,7 @@ public final class AdminGui {
         final StringBuilder numberBuffer = new StringBuilder();
         final StringBuilder nameBuffer = new StringBuilder();
         final Map<Integer, String> keyChars = new HashMap<>();
+        Inventory currentInventory;
         boolean reopening;
 
         Session(Player viewer) {

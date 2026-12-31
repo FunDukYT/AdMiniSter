@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
 public final class LocateService {
 
     private static final Pattern RESOURCE_KEY = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
-    private static final Pattern COORDS = Pattern.compile("\\[(-?\\d+),\\s*~?(-?\\d+),\\s*(-?\\d+)\\]");
+    private static final Pattern COORDS = Pattern.compile("\\[(-?\\d+),\\s*([^,]+),\\s*(-?\\d+)\\]");
 
     private final Plugin plugin;
     private Map<String, String> biomes = new TreeMap<>();
@@ -107,43 +107,53 @@ public final class LocateService {
                 return;
             }
             Object bukkitWorld = worlds.get(0);
-            Object serverLevel = bukkitWorld.getClass().getMethod("getHandle").invoke(bukkitWorld);
-            Object registryAccess = serverLevel.getClass().getMethod("registryAccess").invoke(serverLevel);
+            Method getHandle = null;
+            for (Method method : bukkitWorld.getClass().getMethods()) {
+                if (method.getParameterCount() == 0
+                        && method.getReturnType().getName().toLowerCase(Locale.ROOT).contains("serverlevel")) {
+                    getHandle = method;
+                    break;
+                }
+            }
+            if (getHandle == null) {
+                getHandle = bukkitWorld.getClass().getMethod("getHandle");
+            }
+            Object serverLevel = getHandle.invoke(bukkitWorld);
+
+            // На Mohist/Forge метод registryAccess обфусцирован — ищем по возвращаемому типу.
+            Object registryAccess = null;
+            for (Class<?> c = serverLevel.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+                for (Method method : c.getMethods()) {
+                    if (method.getParameterCount() == 0
+                            && method.getReturnType().getSimpleName().toLowerCase(Locale.ROOT).contains("registryaccess")) {
+                        registryAccess = method.invoke(serverLevel);
+                        break;
+                    }
+                }
+                if (registryAccess != null) {
+                    break;
+                }
+            }
+            if (registryAccess == null) {
+                return;
+            }
+
             Class<?> registries = Class.forName("net.minecraft.core.registries.Registries");
             Class<?> registryKeyClass = Class.forName("net.minecraft.core.RegistryKey");
 
             for (Field field : registries.getFields()) {
-                if (!Modifier.isStatic(field.getModifiers()) || !registryKeyClass.isAssignableFrom(field.getType())) {
+                if (!Modifier.isStatic(field.getModifiers())
+                        || !registryKeyClass.isAssignableFrom(field.getType())) {
                     continue;
                 }
-                String fieldName = field.getName().toUpperCase(Locale.ROOT);
-                boolean isBiome = fieldName.contains("BIOME");
-                boolean isStructure = fieldName.contains("STRUCTURE");
+                String descriptor = (field.getName() + " " + field.getGenericType().toString()).toUpperCase(Locale.ROOT);
+                boolean isBiome = descriptor.contains("BIOME") && !descriptor.contains("SOURCE");
+                boolean isStructure = descriptor.contains("STRUCTURE");
                 if (!isBiome && !isStructure) {
                     continue;
                 }
                 Object key = field.get(null);
-                Object registry = null;
-                for (Method method : registryAccess.getClass().getMethods()) {
-                    if (method.getParameterCount() == 1
-                            && method.getParameterTypes()[0].isAssignableFrom(registryKeyClass)
-                            && (method.getName().equals("registryOrThrow")
-                            || method.getReturnType().getName().endsWith("Registry"))) {
-                        try {
-                            Object value = method.invoke(registryAccess, key);
-                            if (value != null && !value.getClass().getSimpleName().equals("Optional")) {
-                                registry = value;
-                                break;
-                            }
-                            if (value instanceof java.util.Optional<?> opt && opt.isPresent()) {
-                                registry = opt.get();
-                                break;
-                            }
-                        } catch (Throwable ignored) {
-                            // Неподходящий ключ реестра
-                        }
-                    }
-                }
+                Object registry = readDynamicRegistry(registryAccess, key, registryKeyClass);
                 if (registry == null) {
                     continue;
                 }
@@ -159,6 +169,32 @@ public final class LocateService {
         } catch (Throwable ignored) {
             // Динамические реестры недоступны — используем стандартные
         }
+    }
+
+    private static Object readDynamicRegistry(Object registryAccess, Object key, Class<?> registryKeyClass) {
+        for (Method method : registryAccess.getClass().getMethods()) {
+            if (method.getParameterCount() != 1
+                    || !method.getParameterTypes()[0].isAssignableFrom(registryKeyClass)) {
+                continue;
+            }
+            Class<?> ret = method.getReturnType();
+            if (!ret.getName().toLowerCase(Locale.ROOT).contains("registry")
+                    && !java.util.Optional.class.isAssignableFrom(ret)) {
+                continue;
+            }
+            try {
+                Object value = method.invoke(registryAccess, key);
+                if (value instanceof java.util.Optional<?> opt) {
+                    return opt.orElse(null);
+                }
+                if (value != null) {
+                    return value;
+                }
+            } catch (Throwable ignored) {
+                // Ключ другого реестра
+            }
+        }
+        return null;
     }
 
     private static Map<String, Set<String>> discoverRegistries() {
@@ -271,10 +307,23 @@ public final class LocateService {
             return null;
         }
         int x = Integer.parseInt(matcher.group(1));
-        int y = Integer.parseInt(matcher.group(2));
+        int y = parseY(matcher.group(2));
         int z = Integer.parseInt(matcher.group(3));
         ConsoleReporter.success(plugin, "[locate] " + kind + " " + key + " -> [" + x + ", " + y + ", " + z + "]");
         return new Result(x, y, z, output);
+    }
+
+    /** В /locate координата Y может быть '~', '~64' или числом. */
+    private static int parseY(String raw) {
+        String text = raw.trim().replace("~", "");
+        if (text.isEmpty()) {
+            return 0;
+        }
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
     }
 
     /**

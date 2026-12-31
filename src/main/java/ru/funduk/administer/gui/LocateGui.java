@@ -94,7 +94,8 @@ public final class LocateGui {
     public void onClose(InventoryCloseEvent event) {
         if (event.getPlayer() instanceof Player player) {
             Session session = sessions.get(player.getUniqueId());
-            if (session != null && !session.reopening) {
+            if (session != null && !session.reopening
+                    && (session.currentInventory == null || event.getInventory() == session.currentInventory)) {
                 sessions.remove(player.getUniqueId());
             }
         }
@@ -254,7 +255,9 @@ public final class LocateGui {
         }
         session.reopening = true;
         try {
-            session.viewer.openInventory(build(session));
+            Inventory inventory = build(session);
+            session.currentInventory = inventory;
+            session.viewer.openInventory(inventory);
         } finally {
             session.reopening = false;
         }
@@ -400,6 +403,7 @@ public final class LocateGui {
         Layout layout = Layout.RU;
         boolean upper = false;
         final Map<Integer, String> keyChars = new HashMap<>();
+        Inventory currentInventory;
         boolean reopening;
 
         Session(Player viewer) {
